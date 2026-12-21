@@ -1,0 +1,70 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.gauravch-code/dependency-track-mcp",
+  "title": "Dependency-Track",
+  "description": "Triage OWASP Dependency-Track vulnerabilities, with a preview before every change.",
+  "repository": {
+    "url": "https://github.com/gauravch-code/dependency-track-mcp",
+    "source": "github"
+  },
+  "version": "0.1.0",
+  "packages": [
+    {
+      "registryType": "pypi",
+      "identifier": "dependency-track-mcp",
+      "version": "0.1.0",
+      "runtimeHint": "uvx",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "DT_URL",
+          "description": "Dependency-Track API server, e.g. http://localhost:8081 (not the web frontend)",
+          "isRequired": true,
+          "isSecret": false,
+          "format": "string"
+        },
+        {
+          "name": "DT_API_KEY",
+          "description": "API key from Administration > Access Management > Teams",
+          "isRequired": true,
+          "isSecret": true,
+          "format": "string"
+        },
+        {
+          "name": "DT_READ_ONLY",
+          "description": "Hide the two tools that can record triage decisions",
+          "isRequired": false,
+          "isSecret": false,
+          "format": "boolean",
+          "default": "false"
+        },
+        {
+          "name": "DT_VERIFY_TLS",
+          "description": "Verify TLS certificates",
+          "isRequired": false,
+          "isSecret": false,
+          "format": "boolean",
+          "default": "true"
+        },
+        {
+          "name": "DT_OSV_ALIAS_LOOKUP",
+          "description": "Look up CVE/GHSA aliases on osv.dev (sends only the public vulnerability ID)",
+          "isRequired": false,
+          "isSecret": false,
+          "format": "boolean",
+          "default": "true"
+        },
+        {
+          "name": "DT_TIMEOUT",
+          "description": "Seconds to wait for Dependency-Track (1-300)",
+          "isRequired": false,
+          "isSecret": false,
+          "format": "number",
+          "default": "30"
+        }
+      ]
+    }
+  ]
+}

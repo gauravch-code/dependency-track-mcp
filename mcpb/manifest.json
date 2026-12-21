@@ -1,0 +1,139 @@
+{
+  "manifest_version": "0.4",
+  "name": "dependency-track-mcp",
+  "display_name": "Dependency-Track",
+  "version": "0.1.0",
+  "description": "Triage OWASP Dependency-Track vulnerabilities, with a preview before every change.",
+  "long_description": "Ask which vulnerabilities to fix first, which projects a CVE hits, and what changed between two versions of a project. Findings are ranked by known exploitation (CISA KEV) and exploit probability (EPSS). Triage decisions are shown as a preview and saved only after you approve them.\n\nNeeds a running Dependency-Track 4.x or 5.x server and an API key.",
+  "author": {
+    "name": "gauravch-code",
+    "url": "https://github.com/gauravch-code"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/gauravch-code/dependency-track-mcp"
+  },
+  "homepage": "https://github.com/gauravch-code/dependency-track-mcp",
+  "support": "https://github.com/gauravch-code/dependency-track-mcp/issues",
+  "icon": "icon.png",
+  "server": {
+    "type": "uv",
+    "entry_point": "server.py",
+    "mcp_config": {
+      "command": "uv",
+      "args": [
+        "run",
+        "--directory",
+        "${__dirname}",
+        "server.py"
+      ],
+      "env": {
+        "DT_URL": "${user_config.url}",
+        "DT_API_KEY": "${user_config.api_key}",
+        "DT_READ_ONLY": "${user_config.read_only}",
+        "DT_VERIFY_TLS": "${user_config.verify_tls}",
+        "DT_OSV_ALIAS_LOOKUP": "${user_config.osv_alias_lookup}"
+      }
+    }
+  },
+  "tools": [
+    {
+      "name": "dt_find_projects",
+      "description": "List or search Dependency-Track projects, with vulnerability counts and risk score for each"
+    },
+    {
+      "name": "dt_portfolio_overview",
+      "description": "Security posture across all projects: totals by severity, triage progress, and the riskiest projects"
+    },
+    {
+      "name": "dt_project_risk_summary",
+      "description": "One project's risk at a glance: findings by severity and priority, untriaged count, KEV and high-EPSS counts, policy violations, and the top findings to fix first"
+    },
+    {
+      "name": "dt_list_findings",
+      "description": "List a project's vulnerability findings with filters, sorted by fix priority by default"
+    },
+    {
+      "name": "dt_explain_finding",
+      "description": "Everything needed to decide on one finding: full vulnerability details, fixed versions, the newest available component version, the triage history with comments, and which other projects are affected"
+    },
+    {
+      "name": "dt_find_affected_projects",
+      "description": "Which projects in the portfolio are affected by a vulnerability ('are we hit by log4shell?')"
+    },
+    {
+      "name": "dt_find_component_usage",
+      "description": "Which projects use a given library, and in which versions ('where do we use lodash?')"
+    },
+    {
+      "name": "dt_list_policy_violations",
+      "description": "A project's policy violations (license, security or operational rules), failures first"
+    },
+    {
+      "name": "dt_compare_versions",
+      "description": "What changed between two versions of a project: findings introduced, fixed, and carried over, plus carried-over findings that were triaged in the old version but not yet in the new one"
+    },
+    {
+      "name": "dt_preview_analysis",
+      "description": "Step 1 of 2 for recording a triage (VEX) decision"
+    },
+    {
+      "name": "dt_apply_analysis",
+      "description": "Step 2 of 2: write exactly the change shown by dt_preview_analysis"
+    }
+  ],
+  "user_config": {
+    "url": {
+      "type": "string",
+      "title": "Dependency-Track API URL",
+      "description": "The API server, not the web frontend. Example: http://localhost:8081",
+      "required": true
+    },
+    "api_key": {
+      "type": "string",
+      "title": "API key",
+      "description": "From Administration > Access Management > Teams in Dependency-Track.",
+      "sensitive": true,
+      "required": true
+    },
+    "read_only": {
+      "type": "boolean",
+      "title": "Read-only",
+      "description": "Hide the two tools that can record triage decisions.",
+      "default": false,
+      "required": false
+    },
+    "verify_tls": {
+      "type": "boolean",
+      "title": "Verify TLS certificates",
+      "description": "Turn off only for a test server with a self-signed certificate.",
+      "default": true,
+      "required": false
+    },
+    "osv_alias_lookup": {
+      "type": "boolean",
+      "title": "Look up CVE/GHSA aliases on osv.dev",
+      "description": "Sends only the public vulnerability ID, never project data.",
+      "default": true,
+      "required": false
+    }
+  },
+  "compatibility": {
+    "platforms": [
+      "darwin",
+      "win32",
+      "linux"
+    ],
+    "runtimes": {
+      "python": ">=3.11"
+    }
+  },
+  "keywords": [
+    "dependency-track",
+    "sbom",
+    "vulnerability",
+    "vex",
+    "security"
+  ],
+  "license": "MIT"
+}
