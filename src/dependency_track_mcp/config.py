@@ -30,6 +30,7 @@ class Settings:
     timeout: float = 30.0
     read_only: bool = False
     osv_alias_lookup: bool = True
+    require_approval: bool = True
 
     @property
     def api_base(self) -> str:
@@ -68,6 +69,7 @@ class Settings:
             timeout=timeout,
             read_only=_parse_bool("DT_READ_ONLY", env.get("DT_READ_ONLY"), False),
             osv_alias_lookup=_parse_bool("DT_OSV_ALIAS_LOOKUP", env.get("DT_OSV_ALIAS_LOOKUP"), True),
+            require_approval=_parse_bool("DT_REQUIRE_APPROVAL", env.get("DT_REQUIRE_APPROVAL"), True),
         )
 
 

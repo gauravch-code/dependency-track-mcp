@@ -52,5 +52,5 @@ def test_readme_links_work_on_pypi():
 
 @pytest.mark.parametrize("blank", ["", "  "])
 def test_blank_settings_keep_the_safe_defaults(blank):
-    s = Settings.from_env({"DT_URL": "http://x", "DT_API_KEY": "k", "DT_VERIFY_TLS": blank, "DT_READ_ONLY": blank, "DT_OSV_ALIAS_LOOKUP": blank, "DT_TIMEOUT": blank})
-    assert s.verify_tls and not s.read_only and s.osv_alias_lookup and s.timeout == 30
+    s = Settings.from_env({"DT_URL": "http://x", "DT_API_KEY": "k", "DT_VERIFY_TLS": blank, "DT_READ_ONLY": blank, "DT_OSV_ALIAS_LOOKUP": blank, "DT_REQUIRE_APPROVAL": blank, "DT_TIMEOUT": blank})
+    assert s.verify_tls and not s.read_only and s.osv_alias_lookup and s.require_approval and s.timeout == 30

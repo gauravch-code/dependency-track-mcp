@@ -41,6 +41,14 @@
           "default": "false"
         },
         {
+          "name": "DT_REQUIRE_APPROVAL",
+          "description": "Ask the user before saving, in the app or on a local page in the browser",
+          "isRequired": false,
+          "isSecret": false,
+          "format": "boolean",
+          "default": "true"
+        },
+        {
           "name": "DT_VERIFY_TLS",
           "description": "Verify TLS certificates",
           "isRequired": false,

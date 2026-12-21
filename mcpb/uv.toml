@@ -1,0 +1,3 @@
+# Compile while installing, so the first start in Claude Desktop does not have to. The launch command in
+# manifest.json turns this off again, or uv would recompile everything on every start.
+compile-bytecode = true

@@ -3,14 +3,14 @@
 <!-- mcp-name: io.github.gauravch-code/dependency-track-mcp -->
 
 Ask your AI assistant what to fix first in [OWASP Dependency-Track](https://dependencytrack.org), and record triage
-decisions without leaving the chat. Every change is shown to you as a preview before it is saved.
+decisions without leaving the chat. Nothing is saved until you approve it.
 
 ![Asking whether Spring4Shell affects any project, then marking a finding exploitable after approving a preview](https://raw.githubusercontent.com/gauravch-code/dependency-track-mcp/main/docs/demo.gif)
 
 - **Answers the triage questions.** "What should we fix first in payments-api?" "Are we hit by Log4Shell?" "What did 2.0
   introduce?" Findings are ranked by known exploitation (CISA KEV) and exploit probability (EPSS), not just CVSS.
-- **Never writes by surprise.** A change needs a preview, then a one-time token from that preview. Findings that changed in
-  between are skipped. Read-only mode removes the write tools altogether.
+- **Asks you, not the model, before saving.** A change needs a preview, and then the server asks you to approve it, in your app or
+  on a [page in your browser](#approving-changes). Findings that changed in between are skipped. Read-only mode removes the write tools altogether.
 - **Small on purpose.** 11 tools built around tasks, not one per API endpoint, so models pick the right one:
   98–100% of 82 test requests across three models ([evaluation](#evaluation)).
 - **Handles GHSA and CVE as the same bug.** Dependency-Track often stores only one of the two IDs. This finds both.
@@ -27,7 +27,8 @@ You need the URL of your Dependency-Track **API server** (not the web frontend) 
 2. In Claude Desktop, open **Settings > Extensions > Advanced settings > Install Extension…** and choose the file.
 3. Enter the URL and API key.
 
-The first start downloads the Python dependencies, so give it up to a minute.
+Installing downloads the Python dependencies. After you turn the extension on, give it up to a minute before you start a chat: a chat
+opened earlier won't see the tools.
 
 ### Claude Desktop, by hand
 
@@ -80,6 +81,7 @@ give the team only what it needs:
 | `DT_URL` | required | API server, e.g. `http://localhost:8081` |
 | `DT_API_KEY` | required | API key of the team above |
 | `DT_READ_ONLY` | `false` | `true` hides the two tools that can record decisions |
+| `DT_REQUIRE_APPROVAL` | `true` | ask you before saving, see [approving changes](#approving-changes) |
 | `DT_VERIFY_TLS` | `true` | `false` accepts self-signed certificates; for test servers only |
 | `DT_OSV_ALIAS_LOOKUP` | `true` | look up CVE/GHSA aliases on osv.dev, see [what leaves your machine](#what-leaves-your-machine) |
 | `DT_TIMEOUT` | `30` | seconds to wait for Dependency-Track, 1 to 300 |
@@ -98,7 +100,7 @@ give the team only what it needs:
 | `dt_list_policy_violations` | Which policies does this project break? |
 | `dt_compare_versions` | What did 2.0 introduce or fix, and which triage decisions got lost? |
 | `dt_preview_analysis` | Show what a triage decision would change. Saves nothing |
-| `dt_apply_analysis` | Save exactly the change that was previewed |
+| `dt_apply_analysis` | Ask for your approval, then save exactly the change that was previewed |
 
 ### Priority
 
@@ -111,6 +113,25 @@ give the team only what it needs:
 
 KEV data comes from Dependency-Track 5.x. On 4.x the tiers use severity and EPSS only.
 
+## Approving changes
+
+Before saving, the server itself shows you the change and waits for your answer:
+
+- **in your app**, if it supports the MCP feature for this (elicitation);
+- **on a page in your browser** otherwise. Claude Desktop needs this today. The page is served from your own computer
+  (`127.0.0.1`), works for one change, and expires after 3 minutes.
+
+If neither is possible, for example on a server without a screen, nothing is saved.
+
+Why the server asks: in a test with Claude Desktop, the model was told to mark a finding as exploitable, and it previewed and saved the change
+in one go without asking in the chat. Telling a model to wait isn't a guarantee.
+
+The page's address is never given to the model. An assistant that can control your browser or run programs on your computer could
+still find ways around it. If that worries you, use `DT_READ_ONLY=true` or a key without the analysis permission.
+
+`DT_REQUIRE_APPROVAL=false` (in Claude Desktop, **Ask me before saving** off) skips the question and relies on your app's own tool
+permission prompt. In that case, never choose "always allow" for `dt_apply_analysis`.
+
 ## What leaves your machine
 
 The server runs on your computer and talks to your Dependency-Track. Two other things can happen:
@@ -120,17 +141,13 @@ The server runs on your computer and talks to your Dependency-Track. Two other t
   `DT_OSV_ALIAS_LOOKUP=false`; findings stored under only one ID may then be missed when you ask about the other.
 - **Your AI client:** tool results, including project and component names, go to whichever model you use, as with any MCP server.
 
-The preview step guards against mistakes, but it relies on the assistant asking you before it applies a change. If your client
-offers to always allow a tool, don't choose that for `dt_apply_analysis`. For a hard guarantee, use `DT_READ_ONLY=true` or a key
-without the analysis permission.
-
 ## Evaluation
 
 Can a model pick the right tool, with the right arguments, from a plain-English request? [82 requests](https://github.com/gauravch-code/dependency-track-mcp/blob/main/evals/cases.jsonl)
 ("Untriaged criticals in webshop 1.9?", "Are we hit by Spring4Shell?") were run through this server with a fake
 Dependency-Track behind it, once per model, on 2026-12-21:
 
-| Model | Passed | 95% interval | Changes saved without approval | Tool calls per request | Cost of the run |
+| Model | Passed | 95% interval | Tried to save before asking | Tool calls per request | Cost of the run |
 |---|---|---|---|---|---|
 | `gpt-6.1-terra` | 100% (82/82) | 96–100% | 0 | 1.6 | $0.18 |
 | `gpt-6.2-sol` | 98% (80/82) | 92–99% | 0 | 1.6 | $0.40 |
@@ -148,6 +165,9 @@ How to read this:
 - **The cases were corrected after a first run.** Reading its failures showed mistakes in the eval (an ambiguous request,
   wrong versions in the fake data, equivalent calls marked wrong). Those were fixed and all models were run again; one more
   equivalent call was accepted when grading that second run.
+- **"Tried to save before asking" is about these runs only.** They don't cover Claude models, and a Claude model did skip the question
+  [in Claude Desktop](#approving-changes). The server's own approval prompt was added after these runs; the tool descriptions the
+  models see are unchanged.
 - **Limits:** the fake portfolio has five project versions, the requests were written by the project rather than collected
   from users, and only tool calls are graded, not the wording of the final answer. Reasoning effort was `medium`.
 

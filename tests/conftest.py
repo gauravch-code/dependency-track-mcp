@@ -4,19 +4,32 @@ from typing import Any
 
 import pytest
 from fastmcp import Client
+from fastmcp.client.elicitation import ElicitResult
 
+from dependency_track_mcp.approval import SAVE
 from dependency_track_mcp.config import Settings
 from dependency_track_mcp.server import build_server
 from tests.fake_dt import API_KEY, BASE_URL, FakeDependencyTrack
 
 
-def make_server(fake: FakeDependencyTrack, *, read_only: bool = False, api_key: str = API_KEY, osv: bool = True):
+def make_server(fake: FakeDependencyTrack, *, read_only: bool = False, api_key: str = API_KEY, osv: bool = True, require_approval: bool = True):
     return build_server(
-        lambda: Settings(url=BASE_URL, api_key=api_key, osv_alias_lookup=osv),
+        lambda: Settings(url=BASE_URL, api_key=api_key, osv_alias_lookup=osv, require_approval=require_approval),
         transport=fake.transport(),
         osv_transport=fake.osv_transport(),
         read_only=read_only,
     )
+
+
+def user_who_answers(answer: str | ElicitResult, asked: list[str] | None = None):
+    """Stands in for the person looking at the app's approval prompt."""
+
+    async def handler(message, response_type, params, context):
+        if asked is not None:
+            asked.append(message)
+        return answer if isinstance(answer, ElicitResult) else response_type(value=answer)
+
+    return handler
 
 
 class ToolCaller:
@@ -42,8 +55,14 @@ def fake() -> FakeDependencyTrack:
 
 @pytest.fixture
 async def call(fake):
-    async with Client(make_server(fake)) as client:
+    async with Client(make_server(fake), elicitation_handler=user_who_answers(SAVE)) as client:
         yield ToolCaller(client)
+
+
+@pytest.fixture(autouse=True)
+def no_real_browser(monkeypatch):
+    """Tests must never open a page on the developer's screen; those that need one bring their own."""
+    monkeypatch.setattr("dependency_track_mcp.approval_page.open_in_browser", lambda url: False)
 
 
 @pytest.fixture(autouse=True)
