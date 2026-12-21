@@ -22,7 +22,7 @@ def main() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         stage = Path(tmp) / "bundle"
         stage.mkdir()
-        for name in ("manifest.json", "server.py", "icon.png"):
+        for name in ("manifest.json", "server.py", "icon.png", "uv.toml"):
             shutil.copy(ROOT / "mcpb" / name, stage)
         for name in ("pyproject.toml", "uv.lock", "README.md", "LICENSE"):
             shutil.copy(ROOT / name, stage)

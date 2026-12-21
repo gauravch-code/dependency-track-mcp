@@ -2,8 +2,9 @@
 
 The confirmation token proves that a change was previewed, not that anyone agreed to it: a model can
 preview and apply in one go. So the server asks through the MCP client (elicitation), which shows the
-question to the user and which the model can't answer. A client that can't ask gets no write, unless
-the user turned the question off with DT_REQUIRE_APPROVAL=false.
+question to the user and which the model can't answer. For clients that can't do that, such as Claude
+Desktop, it opens a page in the user's browser (approval_page.py). If neither works, nothing is saved,
+unless the user turned the question off with DT_REQUIRE_APPROVAL=false.
 """
 
 from __future__ import annotations
@@ -16,6 +17,8 @@ from fastmcp.exceptions import ToolError
 from fastmcp.server.elicitation import AcceptedElicitation, parse_elicit_response_type
 from mcp_types.version import MODERN_PROTOCOL_VERSIONS
 
+from .approval_page import ask_in_browser
+
 SAVE = "Save this change"
 DONT_SAVE = "Don't save"
 CHOICES = [SAVE, DONT_SAVE]
@@ -24,8 +27,9 @@ ASK_KEY = "approval"
 MAX_LISTED = 10
 MAX_TEXT = 600
 
+IN_BROWSER = "When dt_apply_analysis is called, the user is asked to approve the change on a page that opens in their web browser."
 CANNOT_ASK = (
-    "this app can't show the approval question that Dependency-Track changes need. Only the user can change that: "
+    "neither this app nor a web browser could show the user the approval question. Only the user can change that: "
     "in the server's settings, DT_REQUIRE_APPROVAL=false (in Claude Desktop, turn off 'Ask me before saving') "
     "relies on the app's own tool permission prompt instead."
 )
@@ -75,7 +79,13 @@ async def ask_user(ctx: Context, payload: dict[str, Any], token: str) -> bool | 
     """True if the user chose to save, False if not. On 2026-07-28 connections the first round returns
     the question itself; the client puts it to the user and calls the tool again with the answer."""
     if not can_ask(ctx):
-        raise ToolError(f"Nothing was saved: {CANNOT_ASK}")
+        try:
+            answer = await ask_in_browser(question(payload), tick=lambda: ctx.report_progress(0, message="Waiting for the user"))
+        except OSError as exc:
+            raise ToolError(f"Nothing was saved: {CANNOT_ASK}") from exc
+        if answer is None:
+            raise ToolError("Nothing was saved: the user didn't answer the approval page in their browser in time.")
+        return answer
     if ctx.session.protocol_version not in MODERN_PROTOCOL_VERSIONS:
         try:
             answer = await ctx.elicit(question(payload), CHOICES, response_title=TITLE)

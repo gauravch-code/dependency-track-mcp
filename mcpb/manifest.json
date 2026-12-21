@@ -23,6 +23,7 @@
       "command": "uv",
       "args": [
         "run",
+        "--no-compile-bytecode",
         "--directory",
         "${__dirname}",
         "server.py"
@@ -107,7 +108,7 @@
     "require_approval": {
       "type": "boolean",
       "title": "Ask me before saving",
-      "description": "Shows you each change and waits for your yes. If the app can't show the question, nothing is saved. Turn off to rely on the app's own tool permission prompt.",
+      "description": "Opens a page in your browser that shows each change and waits for your yes. Turn off to rely on the app's own tool permission prompt.",
       "default": true,
       "required": false
     },

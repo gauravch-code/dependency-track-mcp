@@ -42,7 +42,7 @@
         },
         {
           "name": "DT_REQUIRE_APPROVAL",
-          "description": "Ask the user in the app before saving; if the app can't ask, nothing is saved",
+          "description": "Ask the user before saving, in the app or on a local page in the browser",
           "isRequired": false,
           "isSecret": false,
           "format": "boolean",

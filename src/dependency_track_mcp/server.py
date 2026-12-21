@@ -21,7 +21,7 @@ from mcp_types import InputRequiredResult
 from pydantic import BaseModel, Field
 
 from . import __version__
-from .approval import CANNOT_ASK, ask_user, can_ask
+from .approval import IN_BROWSER, ask_user, can_ask
 from .client import DTClient, NotFound
 from .config import Settings, read_only_from_env
 from .confirm import Confirmations
@@ -787,7 +787,7 @@ def build_server(
                 "next_step": "Show this to the user. If they approve, call dt_apply_analysis with confirmation_token.",
             }
             if client.settings.require_approval and not can_ask(ctx):
-                warnings.append(f"dt_apply_analysis will not save this: {CANNOT_ASK}")
+                out["approval"] = IN_BROWSER
             if warnings:
                 out["warnings"] = warnings
             return out

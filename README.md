@@ -9,9 +9,8 @@ decisions without leaving the chat. Nothing is saved until you approve it.
 
 - **Answers the triage questions.** "What should we fix first in payments-api?" "Are we hit by Log4Shell?" "What did 2.0
   introduce?" Findings are ranked by known exploitation (CISA KEV) and exploit probability (EPSS), not just CVSS.
-- **Asks you, not the model, before saving.** A change needs a preview, and then the server asks you to approve it through your
-  app. The model can't answer for you, and [an app that can't ask](#approving-changes) can't save. Findings that changed in
-  between are skipped. Read-only mode removes the write tools altogether.
+- **Asks you, not the model, before saving.** A change needs a preview, and then the server asks you to approve it, in your app or
+  on a [page in your browser](#approving-changes). Findings that changed in between are skipped. Read-only mode removes the write tools altogether.
 - **Small on purpose.** 11 tools built around tasks, not one per API endpoint, so models pick the right one:
   98–100% of 82 test requests across three models ([evaluation](#evaluation)).
 - **Handles GHSA and CVE as the same bug.** Dependency-Track often stores only one of the two IDs. This finds both.
@@ -28,7 +27,8 @@ You need the URL of your Dependency-Track **API server** (not the web frontend) 
 2. In Claude Desktop, open **Settings > Extensions > Advanced settings > Install Extension…** and choose the file.
 3. Enter the URL and API key.
 
-The first start downloads the Python dependencies, so give it up to a minute.
+Installing downloads the Python dependencies. After you turn the extension on, give it up to a minute before you start a chat: a chat
+opened earlier won't see the tools.
 
 ### Claude Desktop, by hand
 
@@ -81,7 +81,7 @@ give the team only what it needs:
 | `DT_URL` | required | API server, e.g. `http://localhost:8081` |
 | `DT_API_KEY` | required | API key of the team above |
 | `DT_READ_ONLY` | `false` | `true` hides the two tools that can record decisions |
-| `DT_REQUIRE_APPROVAL` | `true` | ask you in the app before saving, see [approving changes](#approving-changes) |
+| `DT_REQUIRE_APPROVAL` | `true` | ask you before saving, see [approving changes](#approving-changes) |
 | `DT_VERIFY_TLS` | `true` | `false` accepts self-signed certificates; for test servers only |
 | `DT_OSV_ALIAS_LOOKUP` | `true` | look up CVE/GHSA aliases on osv.dev, see [what leaves your machine](#what-leaves-your-machine) |
 | `DT_TIMEOUT` | `30` | seconds to wait for Dependency-Track, 1 to 300 |
@@ -115,16 +115,22 @@ KEV data comes from Dependency-Track 5.x. On 4.x the tiers use severity and EPSS
 
 ## Approving changes
 
-Before saving, the server shows you the change in your app and waits for your answer. It uses a standard MCP feature
-called elicitation, which not every app supports. If yours doesn't, nothing is saved and the assistant tells you so. You can then:
+Before saving, the server itself shows you the change and waits for your answer:
 
-- set `DT_REQUIRE_APPROVAL=false` (in Claude Desktop, turn off **Ask me before saving**) and rely on your app's own tool permission
-  prompt. In that case, never choose "always allow" for `dt_apply_analysis`; or
-- keep the server for reading, and record decisions in Dependency-Track itself.
+- **in your app**, if it supports the MCP feature for this (elicitation);
+- **on a page in your browser** otherwise. Claude Desktop needs this today. The page is served from your own computer
+  (`127.0.0.1`), works for one change, and expires after 3 minutes.
+
+If neither is possible, for example on a server without a screen, nothing is saved.
 
 Why the server asks: in a test with Claude Desktop, the model was told to mark a finding as exploitable, and it previewed and saved the change
-in one go without asking in the chat. Telling a model to wait isn't a guarantee. If you want no writes at all, use `DT_READ_ONLY=true` or
-a key without the analysis permission.
+in one go without asking in the chat. Telling a model to wait isn't a guarantee.
+
+The page's address is never given to the model. An assistant that can control your browser or run programs on your computer could
+still find ways around it. If that worries you, use `DT_READ_ONLY=true` or a key without the analysis permission.
+
+`DT_REQUIRE_APPROVAL=false` (in Claude Desktop, **Ask me before saving** off) skips the question and relies on your app's own tool
+permission prompt. In that case, never choose "always allow" for `dt_apply_analysis`.
 
 ## What leaves your machine
 

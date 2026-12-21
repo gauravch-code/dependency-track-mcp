@@ -51,10 +51,8 @@ async def test_question_names_the_id_the_user_asked_about(fake, mode):
     assert "CVE-2020-8203 (recorded as GHSA-" in asked[0]
 
 
-async def test_an_app_that_cannot_ask_gets_no_write(fake, mode):
+async def test_no_write_when_neither_app_nor_browser_can_ask(fake, mode):
     async with Client(make_server(fake), mode=mode) as client:
-        warnings = (await ToolCaller(client)("dt_preview_analysis", **PREVIEW))["warnings"]
-        assert any("DT_REQUIRE_APPROVAL" in w for w in warnings)
         _, _, r = await preview_and_apply_at_once(client)
     assert r.is_error and "Nothing was saved" in r.content[0].text and "DT_REQUIRE_APPROVAL" in r.content[0].text
     assert fake.writes == []

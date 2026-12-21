@@ -60,6 +60,12 @@ async def call(fake):
 
 
 @pytest.fixture(autouse=True)
+def no_real_browser(monkeypatch):
+    """Tests must never open a page on the developer's screen; those that need one bring their own."""
+    monkeypatch.setattr("dependency_track_mcp.approval_page.open_in_browser", lambda url: False)
+
+
+@pytest.fixture(autouse=True)
 def no_retry_sleep(monkeypatch):
     async def instant(_seconds):
         return None
