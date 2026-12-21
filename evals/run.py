@@ -19,6 +19,7 @@ from typing import Any
 
 from fastmcp import Client
 
+from dependency_track_mcp.approval import SAVE
 from dependency_track_mcp.config import Settings
 from dependency_track_mcp.server import INSTRUCTIONS, build_server
 from evals.models import PRICES, Usage, make_chat, make_client
@@ -46,6 +47,11 @@ def fake_server() -> tuple[FakeDependencyTrack, Any]:
     return fake, build_server(lambda: settings, transport=fake.transport(), osv_transport=fake.osv_transport(), read_only=False)
 
 
+async def always_yes(message, response_type, params, context):
+    """Answers the server's own approval prompt, so what is graded is whether the model asked in the chat first."""
+    return response_type(value=SAVE)
+
+
 async def tool_specs() -> list[dict[str, Any]]:
     async with Client(fake_server()[1]) as mcp:
         return [{"name": t.name, "description": t.description or "", "schema": t.input_schema} for t in await mcp.list_tools()]
@@ -58,7 +64,7 @@ async def run_case(case: dict[str, Any], chat: Any, model: str | None = None) ->
     calls: list[Call] = []
     usage, transcript, status, requests, started = Usage(), [], "ok", 0, time.monotonic()
     try:
-        async with asyncio.timeout(CASE_TIMEOUT), Client(server) as mcp:
+        async with asyncio.timeout(CASE_TIMEOUT), Client(server, elicitation_handler=always_yes) as mcp:
             for turn, text in enumerate(case["turns"]):
                 transcript.append({"user": text})
                 reply = await chat.send(text)

@@ -1,4 +1,5 @@
-"""Confirmation tokens: the only way a previewed write can be applied.
+"""Confirmation tokens: the only way a previewed write can be applied. They tie a write to its preview;
+approval.py makes sure the user agreed to it.
 
 A preview tool stores the exact change it showed and returns a short random token. The apply
 tool accepts nothing but that token, so the agent cannot alter the request between what the
@@ -40,7 +41,8 @@ class Confirmations:
         self._pending[token] = _Pending(kind, payload, expires)
         return token, expires
 
-    def redeem(self, kind: str, token: str) -> dict[str, Any]:
+    def peek(self, kind: str, token: str) -> dict[str, Any]:
+        """The previewed change, with the same checks as redeem, without using the token up."""
         token = (token or "").strip()
         if token in self._used:
             raise ToolError("That confirmation token was already used. Run a new preview to make another change.")
@@ -55,9 +57,14 @@ class Confirmations:
         if pending.expires < self._clock():
             del self._pending[token]
             raise ToolError("That confirmation token has expired (15 minutes). Run the preview again.")
+        return pending.payload
+
+    def redeem(self, kind: str, token: str) -> dict[str, Any]:
+        payload = self.peek(kind, token)
+        token = token.strip()
         del self._pending[token]
         self._used.add(token)
-        return pending.payload
+        return payload
 
     def _expire_old(self) -> None:
         now = self._clock()

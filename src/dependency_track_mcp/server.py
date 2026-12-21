@@ -14,11 +14,14 @@ from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 
 import httpx
-from fastmcp import FastMCP
+from fastmcp import Context, FastMCP
+from fastmcp.dependencies import CurrentContext
 from fastmcp.exceptions import ToolError
+from mcp_types import InputRequiredResult
 from pydantic import BaseModel, Field
 
 from . import __version__
+from .approval import CANNOT_ASK, ask_user, can_ask
 from .client import DTClient, NotFound
 from .config import Settings, read_only_from_env
 from .confirm import Confirmations
@@ -692,6 +695,7 @@ def build_server(
                 bool | None,
                 Field(default=None, description="true hides the finding from counts, false un-hides; omit to leave as is."),
             ] = None,
+            ctx: Context = CurrentContext(),
         ) -> dict[str, Any]:
             """Step 1 of 2 for recording a triage (VEX) decision. Changes nothing: shows each finding's
             current analysis next to the proposed one and returns a confirmation_token. Show the preview
@@ -702,6 +706,7 @@ def build_server(
             findings = await project_findings(rp.uuid, suppressed=True, enrich=False)
             resolved: list[dict[str, Any]] = []
             alias_notes: list[str] = []
+            asked_as: dict[tuple[str, str], str] = {}  # the ID the user knows, for the approval question
             for t in targets:
                 vid = normalize_vuln_id(t.vuln_id)
                 hits, alias_note = await match_findings(findings, vid)
@@ -711,6 +716,7 @@ def build_server(
                     alias_notes.append(alias_note)
                 for f in _filter_component(hits, t.component, vid, rp.label, allow_all=True):
                     pair = (f["component"]["uuid"], f["vulnerability"]["uuid"])
+                    asked_as.setdefault(pair, vid)
                     if pair not in [(r["component_uuid"], r["vulnerability_uuid"]) for r in resolved]:
                         resolved.append(
                             {
@@ -761,6 +767,7 @@ def build_server(
                 "comment": comment,
                 "changes": [
                     {k: c[k] for k in ("vuln_id", "component", "component_uuid", "vulnerability_uuid", "before", "after")}
+                    | {"asked_as": asked_as[c["component_uuid"], c["vulnerability_uuid"]]}
                     for c in changes
                     if not c["no_op"]
                 ],
@@ -779,23 +786,35 @@ def build_server(
                 "expires_at": datetime.fromtimestamp(expires, tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
                 "next_step": "Show this to the user. If they approve, call dt_apply_analysis with confirmation_token.",
             }
+            if client.settings.require_approval and not can_ask(ctx):
+                warnings.append(f"dt_apply_analysis will not save this: {CANNOT_ASK}")
             if warnings:
                 out["warnings"] = warnings
             return out
 
         @mcp.tool(
-            annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}
+            annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True, "openWorldHint": False}
         )
         async def dt_apply_analysis(
             confirmation_token: Annotated[
                 str, Field(min_length=4, max_length=64, description="The token returned by dt_preview_analysis.")
             ],
+            ctx: Context = CurrentContext(),
         ) -> dict[str, Any]:
             """Step 2 of 2: write exactly the change shown by dt_preview_analysis. Only call this after the
             user approved that preview. If a finding's analysis changed since the preview (someone else
             edited it), that finding is skipped rather than overwritten."""
-            payload = rt.confirmations.redeem("analysis", confirmation_token)
             client = rt.client()
+            payload = rt.confirmations.peek("analysis", confirmation_token)
+            if client.settings.require_approval:
+                answer = await ask_user(ctx, payload, confirmation_token.strip())
+                if isinstance(answer, InputRequiredResult):
+                    return answer  # the client asks the user, then calls again with the answer
+                payload = rt.confirmations.redeem("analysis", confirmation_token)  # one answer per preview, yes or no
+                if not answer:
+                    raise ToolError("Nothing was saved: the user did not approve this change. Don't try again unless they ask.")
+            else:
+                payload = rt.confirmations.redeem("analysis", confirmation_token)
             results = []
             for c in payload["changes"]:
                 current = await _get_analysis(client, payload["project_uuid"], c["component_uuid"], c["vulnerability_uuid"])

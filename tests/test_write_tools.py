@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from fastmcp import Client
 
-from tests.conftest import ToolCaller, make_server
+from dependency_track_mcp.approval import SAVE
+from tests.conftest import ToolCaller, make_server, user_who_answers
 from tests.fake_dt import FakeDependencyTrack
 
 LOG4SHELL = [{"vuln_id": "CVE-2021-44228"}]
@@ -200,7 +201,7 @@ async def test_preview_keeps_fields_it_was_not_asked_to_change(call, fake):
 
 async def test_apply_reports_missing_permission_per_finding():
     fake = FakeDependencyTrack(permissions={"VIEW_PORTFOLIO", "VIEW_VULNERABILITY", "VIEW_POLICY_VIOLATION"})
-    async with Client(make_server(fake)) as client:
+    async with Client(make_server(fake), elicitation_handler=user_who_answers(SAVE)) as client:
         call = ToolCaller(client)
         preview = await call("dt_preview_analysis", project="webshop", version="2.0", targets=LOG4SHELL, state="IN_TRIAGE")
         applied = await call("dt_apply_analysis", confirmation_token=preview["confirmation_token"])

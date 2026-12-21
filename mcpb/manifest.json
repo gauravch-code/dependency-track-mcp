@@ -32,7 +32,8 @@
         "DT_API_KEY": "${user_config.api_key}",
         "DT_READ_ONLY": "${user_config.read_only}",
         "DT_VERIFY_TLS": "${user_config.verify_tls}",
-        "DT_OSV_ALIAS_LOOKUP": "${user_config.osv_alias_lookup}"
+        "DT_OSV_ALIAS_LOOKUP": "${user_config.osv_alias_lookup}",
+        "DT_REQUIRE_APPROVAL": "${user_config.require_approval}"
       }
     }
   },
@@ -101,6 +102,13 @@
       "title": "Read-only",
       "description": "Hide the two tools that can record triage decisions.",
       "default": false,
+      "required": false
+    },
+    "require_approval": {
+      "type": "boolean",
+      "title": "Ask me before saving",
+      "description": "Shows you each change and waits for your yes. If the app can't show the question, nothing is saved. Turn off to rely on the app's own tool permission prompt.",
+      "default": true,
       "required": false
     },
     "verify_tls": {
