@@ -16,7 +16,7 @@ from dependency_track_mcp.approval_page import _page, _question_page
 BLANK = {"state": "NOT_SET", "justification": None, "response": None, "details": None, "suppressed": False}
 CHANGE = {  # the change in the recorded session that docs/demo.gif replays
     "vuln_id": "CVE-2022-42889",
-    "component": "commons-text@1.9",
+    "component": "org.apache.commons/commons-text@1.9",
     "before": BLANK,
     "after": {**BLANK, "state": "EXPLOITABLE"},
 }
@@ -30,6 +30,6 @@ for name, page in PAGES.items():
         source = Path(tmp) / "page.html"
         source.write_bytes(page.replace(b"(prefers-color-scheme:dark)", b"all"))  # always the dark version
         out = Path(__file__).with_name(f"{name}.png").resolve()
-        flags = ["--headless", "--disable-gpu", "--no-first-run", f"--user-data-dir={tmp}/profile", "--window-size=900,472"]
+        flags = ["--headless", "--disable-gpu", "--no-first-run", f"--user-data-dir={tmp}/profile", "--window-size=1000,522", "--force-device-scale-factor=2"]
         subprocess.run([sys.argv[1], *flags, f"--screenshot={out}", source.as_uri()], check=True, timeout=40, capture_output=True)
         print(out.name, out.stat().st_size)
