@@ -7,7 +7,7 @@
 Ask your AI assistant what to fix first in [OWASP Dependency-Track](https://dependencytrack.org), and record triage
 decisions without leaving the chat. Nothing is saved until you approve it.
 
-![Asking whether Spring4Shell affects any project, then marking a finding exploitable after approving a preview](https://raw.githubusercontent.com/gauravch-code/dependency-track-mcp/main/docs/demo.gif)
+![Asking whether Spring4Shell affects any project, then marking a finding exploitable after approving it on the page the server opens](https://raw.githubusercontent.com/gauravch-code/dependency-track-mcp/main/docs/demo.gif)
 
 - **Answers the triage questions.** "What should we fix first in payments-api?" "Are we hit by Log4Shell?" "What did 2.0
   introduce?" Findings are ranked by known exploitation (CISA KEV) and exploit probability (EPSS), not just CVSS.

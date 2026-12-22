@@ -1,6 +1,7 @@
 """Render docs/demo.gif from the eval sessions recorded in docs/demo_sessions.jsonl: python docs/make_demo.py
 
 Requests, answers and the order of tool calls are shown as recorded. Waiting time and long tool arguments are shortened.
+The approval page (docs/make_approval_page.py) was added to the server after the recording, so it is inserted here.
 Needs Pillow and Windows fonts.
 """
 
@@ -95,6 +96,15 @@ def paint(d: ImageDraw.ImageDraw, lines: list, x0: float, y: float) -> None:
         y += LINE
 
 
+def page(name: str) -> Image.Image:
+    """The browser page the server opens before it saves."""
+    img = draw([], "Approval page, opened by the server in your browser. Nothing is saved until you click.")
+    ImageDraw.Draw(img).rectangle((0, 0, W, 54), fill=PANEL)
+    ImageDraw.Draw(img).text((PAD, 13), "Your browser", font=BOLD, fill=INK)
+    img.paste(Image.open(Path(__file__).with_name(f"{name}.png")).convert("RGB").resize((W, 472)), (0, 54))
+    return img
+
+
 def short(tool: str, args: dict) -> str:
     flat = {k: v for k, v in args.items() if k not in ("targets", "details")}
     if args.get("targets"):
@@ -130,6 +140,9 @@ def main() -> None:
             elif "tool" in t:
                 blocks.append(("tool", short(t["tool"], t["args"])))
                 snap(1600)
+                if t["tool"] == "dt_apply_analysis":
+                    frames.extend((page("approval_page"), page("approval_done")))
+                    times.extend((4500, 1500))
             elif t.get("assistant"):
                 parts = re.findall(r"\S+\s*", t["assistant"])
                 blocks.append(("say", ""))
@@ -139,7 +152,11 @@ def main() -> None:
                     snap(210)
                 times[-1] = 5500 if len(parts) > 40 else 3600
     out = Path(__file__).with_name("demo.gif")
-    palette = draw(blocks, footer).quantize(64)
+    # One palette for everything, taken from a chat frame and the approval page together.
+    both = Image.new("RGB", (W, H * 2))
+    both.paste(draw(blocks, footer), (0, 0))
+    both.paste(page("approval_page"), (0, H))
+    palette = both.quantize(96)
     small = [f.quantize(palette=palette, dither=Image.Dither.NONE) for f in frames]
     small[0].save(out, save_all=True, append_images=small[1:], duration=times, loop=0, optimize=True)
     print(f"{out}: {len(frames)} frames, {sum(times) / 1000:.1f} s, {out.stat().st_size / 1024:.0f} KB")
