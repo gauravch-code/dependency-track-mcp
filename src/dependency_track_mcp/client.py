@@ -15,7 +15,7 @@ from fastmcp.exceptions import ToolError
 
 from .config import Settings
 
-USER_AGENT = "dependency-track-mcp/0.1"
+USER_AGENT = "dependency-track-mcp/0.2"
 PAGE_SIZE = 100
 _RETRY_STATUSES = {502, 503, 504}
 

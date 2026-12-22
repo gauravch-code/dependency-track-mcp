@@ -2,7 +2,7 @@
   "manifest_version": "0.4",
   "name": "dependency-track-mcp",
   "display_name": "Dependency-Track",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Triage OWASP Dependency-Track vulnerabilities, with a preview before every change.",
   "long_description": "Ask which vulnerabilities to fix first, which projects a CVE hits, and what changed between two versions of a project. Findings are ranked by known exploitation (CISA KEV) and exploit probability (EPSS). Triage decisions are shown as a preview and saved only after you approve them.\n\nNeeds a running Dependency-Track 4.x or 5.x server and an API key.",
   "author": {
@@ -34,7 +34,8 @@
         "DT_READ_ONLY": "${user_config.read_only}",
         "DT_VERIFY_TLS": "${user_config.verify_tls}",
         "DT_OSV_ALIAS_LOOKUP": "${user_config.osv_alias_lookup}",
-        "DT_REQUIRE_APPROVAL": "${user_config.require_approval}"
+        "DT_REQUIRE_APPROVAL": "${user_config.require_approval}",
+        "DT_CODE_PATH": "${user_config.code_path}"
       }
     }
   },
@@ -58,6 +59,10 @@
     {
       "name": "dt_explain_finding",
       "description": "Everything needed to decide on one finding: full vulnerability details, fixed versions, the newest available component version, the triage history with comments, and which other projects are affected"
+    },
+    {
+      "name": "dt_check_exploitability",
+      "description": "Is a vulnerability really exploitable in our code? How the library gets in, which functions are vulnerable, where the code uses them and what calls that code"
     },
     {
       "name": "dt_find_affected_projects",
@@ -124,6 +129,12 @@
       "title": "Look up CVE/GHSA aliases on osv.dev",
       "description": "Sends only the public vulnerability ID, never project data.",
       "default": true,
+      "required": false
+    },
+    "code_path": {
+      "type": "directory",
+      "title": "Folder with your code",
+      "description": "Optional. Lets the assistant check whether your code uses a vulnerable library. Only source, template and build files in this folder are read; matching lines and the code around them go to your AI model.",
       "required": false
     }
   },

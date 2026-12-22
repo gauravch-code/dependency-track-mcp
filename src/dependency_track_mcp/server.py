@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Annotated, Any, Literal
 
 import httpx
@@ -21,12 +22,14 @@ from mcp_types import InputRequiredResult
 from pydantic import BaseModel, Field
 
 from . import __version__
+from . import codesearch
 from .approval import IN_BROWSER, ask_user, can_ask
 from .client import DTClient, NotFound
 from .config import Settings, read_only_from_env
 from .confirm import Confirmations
 from .aliases import OsvAliases
 from .enrich import ScoreEnricher
+from .exploitability import DECISION_GUIDE, dependency_paths, open_questions, parents_in_graph, read_evidence, search_view
 from .resolve import lookup_vulnerability, normalize_vuln_id, resolve_project
 from .triage import (
     ANALYSIS_STATES,
@@ -79,7 +82,8 @@ INSTRUCTIONS = """\
 Tools for OWASP Dependency-Track, a platform that tracks vulnerable components in software (SBOMs).
 
 Typical flow: dt_portfolio_overview or dt_find_projects to orient; dt_project_risk_summary for one
-project; dt_list_findings to filter; dt_explain_finding before recommending a decision.
+project; dt_list_findings to filter; dt_explain_finding before recommending a decision;
+dt_check_exploitability when the question is whether a finding is really exploitable in the project's code.
 Findings carry a priority tier: P1 = known exploited (CISA KEV) or critical/high with EPSS >= 0.1;
 P2 = other critical/high; P3 = medium or EPSS >= 0.01; P4 = the rest.
 
@@ -473,6 +477,125 @@ def build_server(
         notes = [alias_note] if alias_note else []
         if len({f["vulnerability"].get("vulnId") for f in hits}) > 1:
             notes.append(f"Several records match; details are for {vuln.get('vulnId')}.")
+        if notes:
+            out["note"] = " ".join(notes)
+        return out
+
+    @mcp.tool(annotations=read)
+    async def dt_check_exploitability(
+        project: ProjectArg,
+        vuln_id: VulnIdArg,
+        version: VersionArg = None,
+        component: Annotated[
+            str | None,
+            Field(default=None, max_length=500, description="Affected component, if the vulnerability hits several libraries."),
+        ] = None,
+        look_for: Annotated[
+            list[Annotated[str, Field(min_length=2, max_length=100)]] | None,
+            Field(
+                default=None,
+                max_length=10,
+                description=(
+                    "Names of the vulnerable functions or classes, taken from the advisory, e.g. ['StringSubstitutor']. "
+                    "Leave out on the first call unless you already know them."
+                ),
+            ),
+        ] = None,
+        code_folder: Annotated[
+            str | None,
+            Field(default=None, max_length=500, description="Folder to search, inside the user's DT_CODE_PATH. Omit to use the project's own."),
+        ] = None,
+    ) -> dict[str, Any]:
+        """Is this vulnerability really exploitable in our code? Gathers the evidence for one finding: how the
+        library gets into the project, which functions are vulnerable, and where the project's code uses them
+        and who calls that (file and line, if the user allowed a code folder). Says what the evidence does not show. Saves nothing."""
+        client = rt.client()
+        rp = await resolve_project(client, project, version)
+        vid = normalize_vuln_id(vuln_id)
+        hits, alias_note = await match_findings(await project_findings(rp.uuid, suppressed=True), vid)
+        if not hits:
+            raise ToolError(
+                f"{vid} is not a finding in {rp.label}.{not_found_hint(vid)} Use dt_list_findings to see its findings."
+            )
+        if component or len({_library_key(f["component"]) for f in hits}) > 1:
+            hits = _filter_component(hits, component, vid, rp.label, allow_all=False)
+        vuln, comp = hits[0]["vulnerability"], hits[0]["component"]
+        library = codesearch.parse_purl(comp.get("purl"))
+        details, project_data = await asyncio.gather(_vulnerability_details(client, vuln), client.get(f"/v1/project/{rp.uuid}"))
+        facts: dict[str, list[str]] = {"fixed_in": [], "functions": [], "packages": []}
+        if library:
+            facts = await rt.aliases().package_facts(vuln.get("vulnId") or vid, library.ecosystem, library.full_name)
+
+        components, seen, parents = [], set(), []
+        for f in hits:
+            c = f["component"]
+            if c["uuid"] in seen:
+                continue
+            seen.add(c["uuid"])
+            graph = await _dependency_graph(client, rp.uuid, c["uuid"])
+            entry = dependency_paths(project_data or {}, graph, c["uuid"])
+            components.append({"component": component_label(c), "current_triage": analysis_state(f), **entry})
+            parents += [p for purl in parents_in_graph(graph, c["uuid"]) if (p := codesearch.parse_purl(purl)) and p not in parents]
+        entry = components[0]
+
+        row = compact_finding(hits[0])
+        names = list(dict.fromkeys([*(look_for or []), *facts["functions"]]))
+        out: dict[str, Any] = {
+            "project": rp.ref(),
+            "vulnerability": {
+                "vuln_id": vuln.get("vulnId"),
+                "severity": row["severity"],
+                "priority": row["priority"],
+                "priority_reason": row["priority_reason"],
+                "description": _truncate(details.get("description") or vuln.get("description"), 1500),
+                "fixed_in": details.get("patchedVersions") or facts["fixed_in"] or None,
+                "vulnerable_functions": facts["functions"] or None,
+                "vulnerable_packages": facts["packages"] or None,
+            },
+            "how_it_gets_in": components,
+        }
+        out["vulnerability"] = {k: v for k, v in out["vulnerability"].items() if v is not None}
+
+        result, guessed, imports = None, False, []
+        supported = library is not None and library.supported
+        if supported:
+            imports, guessed = library.import_names()
+        root = client.settings.code_path
+        why_not = None
+        if not supported:
+            why_not = "This kind of package can't be searched for by import."
+        elif not root:
+            why_not = "No code folder is set up (DT_CODE_PATH)."
+        else:
+            folder = codesearch.choose_folder(Path(root), code_folder, str(rp.data.get("name")))
+            if isinstance(folder, list):
+                why_not = "The code folder holds several projects. Call again with code_folder."
+                out["code_folders"] = folder
+            else:
+                result = await asyncio.to_thread(codesearch.search, folder, library, imports, names)
+        if result is not None:
+            inside = [x for p in parents[:4] if (x := await asyncio.to_thread(codesearch.look_inside, folder, result.installed, p, library, names))]
+            evidence, meaning = read_evidence(result, names, entry, inside)
+            out["code"] = search_view(result, library, imports, names)
+            if inside:
+                out["inside_libraries"] = inside
+            elif parents and library.ecosystem not in ("npm", "pypi", "golang"):
+                out["inside_libraries_note"] = "The libraries in between are not kept as source code in the project, so their code wasn't read."
+            elif parents:
+                out["inside_libraries_note"] = "The libraries in between weren't found installed in this folder, so their code wasn't read."
+            own = [x for p in parents[:4] if p != library and (x := codesearch.own_use(result.sources, p))]
+            if own:
+                out["project_uses_them"] = own
+        else:
+            evidence, meaning = "NOT_SEARCHED", f"The code was not searched, so nothing is known about use. {why_not}"
+            if supported:
+                out["search_for"] = {"imports": imports, "names": names, "file_types": sorted(codesearch.EXTENSIONS[library.ecosystem])}
+        out["evidence"] = evidence
+        out["meaning"] = meaning
+        out["still_to_check"] = open_questions(evidence, result, entry, guessed=guessed, imports=imports)
+        out["decision_guide"] = DECISION_GUIDE
+        out["next_step"] = _next_check(evidence, names, supported, has_root=bool(root))
+        notes = [n for n in (rp.note, alias_note) if n]
         if notes:
             out["note"] = " ".join(notes)
         return out
@@ -924,6 +1047,29 @@ def _analysis_view(data: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _library_key(comp: dict[str, Any]) -> Any:
+    """The library without its version, so two copies of lodash count as one thing to look for."""
+    return codesearch.parse_purl(comp.get("purl")) or comp.get("uuid")
+
+
+def _next_check(evidence: str, names: list[str], supported: bool, *, has_root: bool) -> str:
+    steps = []
+    if evidence == "NOT_SEARCHED" and supported and not has_root:
+        steps.append(
+            "If you can read the project's code yourself, search it for search_for. Otherwise tell the user they can set "
+            "DT_CODE_PATH (in Claude Desktop: the extension's 'Folder with your code' setting) to let this tool search it."
+        )
+    if not names:
+        steps.append("Take the vulnerable function or class names from the description and call this again with look_for.")
+    if evidence in ("VULNERABLE_NAME_FOUND", "NAME_ONLY", "LIBRARY_USED"):
+        steps.append("Read code_around, callers and outside_input, and the files themselves if you can, to see where the input comes from.")
+    steps.append(
+        "Tell the user what was found, with file and line, and what is still unknown. Don't call it safe because nothing was "
+        "found. Record a decision only if they ask, with dt_preview_analysis."
+    )
+    return " ".join(steps)
+
+
 def _filter_component(
     hits: list[dict[str, Any]], component: str | None, vid: str, label: str, *, allow_all: bool
 ) -> list[dict[str, Any]]:
@@ -955,8 +1101,8 @@ def _filter_component(
     if len({f["component"]["uuid"] for f in hits}) > 1:
         names = ", ".join(sorted({component_label(f["component"]) for f in hits}))
         raise ToolError(
-            f"{vid} affects {len(hits)} components in {label}: {names}. Say which one with 'component', "
-            "or use component='*' for all of them."
+            f"{vid} affects {len(hits)} components in {label}: {names}. Say which one with 'component'"
+            + (", or use component='*' for all of them." if allow_all else ".")
         )
     return hits
 
@@ -1092,6 +1238,13 @@ async def _vulnerability_details(client: DTClient, vuln: dict[str, Any]) -> dict
         return await client.get(f"/v1/vulnerability/source/{vuln['source']}/vuln/{vuln['vulnId']}") or {}
     except NotFound:
         return {}
+
+
+async def _dependency_graph(client: DTClient, project_uuid: str, component_uuid: str) -> dict[str, Any] | None:
+    try:
+        return await client.get(f"/v1/component/project/{project_uuid}/dependencyGraph/{component_uuid}")
+    except ToolError:  # only the path is lost, not the answer
+        return None
 
 
 async def _latest_version(client: DTClient, component_uuid: str) -> str | None:

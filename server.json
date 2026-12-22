@@ -7,12 +7,12 @@
     "url": "https://github.com/gauravch-code/dependency-track-mcp",
     "source": "github"
   },
-  "version": "0.1.0",
+  "version": "0.2.0",
   "packages": [
     {
       "registryType": "pypi",
       "identifier": "dependency-track-mcp",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "runtimeHint": "uvx",
       "transport": {
         "type": "stdio"
@@ -71,6 +71,13 @@
           "isSecret": false,
           "format": "number",
           "default": "30"
+        },
+        {
+          "name": "DT_CODE_PATH",
+          "description": "Folder with your code, to check whether it uses a vulnerable library. Off when unset",
+          "isRequired": false,
+          "isSecret": false,
+          "format": "filepath"
         }
       ]
     }

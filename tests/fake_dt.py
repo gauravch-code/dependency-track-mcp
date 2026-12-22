@@ -95,6 +95,16 @@ OSV_ALIASES = {
     "CVE-2021-44228": ["GHSA-jfh8-c2jp-5v3q"],
 }
 
+# what the same entries say about the affected package (real OSV shapes)
+OSV_AFFECTED = {
+    "CVE-2022-42889": [{"package": {"purl": "pkg:maven/org.apache.commons/commons-text"},
+                        "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "1.5"}, {"fixed": "1.10.0"}]}]}],
+}
+
+# webshop 2.0: four direct dependencies, and lodash 4.17.11 that comes in through old-grid
+OLD_GRID = "cccccccc-0000-4000-8000-0000000000ff"
+DIRECT = {2: [1, 2, 3, 4], 1: [5, 6, 7]}
+
 FINDINGS = [  # (component n, vuln n)
     (1, 1), (1, 2), (1, 3), (2, 4), (3, 5), (3, 6), (4, 7), (13, 5),  # webshop 2.0
     (5, 1), (5, 3), (6, 5), (6, 6), (7, 9),                          # webshop 1.9
@@ -276,9 +286,9 @@ class FakeDependencyTrack:
             self.osv_requests.append(vid)
             if self.osv_down:
                 raise httpx.ConnectError("offline")
-            if vid not in OSV_ALIASES:
+            if vid not in OSV_ALIASES and vid not in OSV_AFFECTED:
                 return httpx.Response(404, json={"code": 5, "message": "Bug not found."})
-            return httpx.Response(200, json={"id": vid, "aliases": OSV_ALIASES[vid]})
+            return httpx.Response(200, json={"id": vid, "aliases": OSV_ALIASES.get(vid, []), "affected": OSV_AFFECTED.get(vid, [])})
 
         return httpx.MockTransport(handle)
 
@@ -332,7 +342,13 @@ class FakeDependencyTrack:
         if r := m(r"/api/v1/project/([0-9a-f-]{36})", path):
             if r[1] not in self.projects:
                 raise _Status(404, "The project could not be found.")
-            return _json(self._project_json(self.projects[r[1]]))
+            return _json(self._project_json(self.projects[r[1]]) | {"directDependencies": self._direct_dependencies(r[1])})
+        if r := m(r"/api/v1/component/project/([0-9a-f-]{36})/dependencyGraph/([0-9a-f-]{36})", path):
+            graph = {u: {"uuid": u, "name": c["name"], "version": c["version"], "dependencyGraph": []}
+                     for u, c in self.components.items() if c["project"] == r[1]}
+            if r[1] == _u(2, "p"):
+                graph[OLD_GRID] = {"uuid": OLD_GRID, "name": "old-grid", "version": "0.3.1", "purl": "pkg:npm/old-grid@0.3.1", "dependencyGraph": [_u(13, "c")]}
+            return _json(graph)
         if r := m(r"/api/v1/finding/project/([0-9a-f-]{36})", path):
             self._need("VIEW_VULNERABILITY")
             if r[1] not in self.projects:
@@ -404,6 +420,14 @@ class FakeDependencyTrack:
                 agg = {k: 0 for k in agg} | {"lastOccurrence": T0 - 86_400_000 * 400}
             return _json(agg)
         raise _Status(404, f"No fake route for {path}")
+
+    def _direct_dependencies(self, project_uuid: str) -> str | None:
+        """Dependency-Track sends this as a JSON string, and leaves it out if the SBOM has no dependency graph."""
+        for n, comps in DIRECT.items():
+            if project_uuid == _u(n, "p"):
+                direct = [{"uuid": _u(c, "c"), "name": self.components[_u(c, "c")]["name"]} for c in comps]
+                return json.dumps(direct + ([{"uuid": OLD_GRID, "name": "old-grid"}] if n == 2 else []))
+        return None
 
     def _vuln_by_id(self, source: str, vuln_id: str) -> dict[str, Any]:
         for v in self.vulns.values():
