@@ -1,7 +1,8 @@
-"""Render docs/demo.gif from the eval sessions recorded in docs/demo_sessions.jsonl: python docs/make_demo.py
+"""Render docs/demo.gif from the conversation recorded by docs/record_demo.py: python docs/make_demo.py
 
-Requests, answers and the order of tool calls are shown as recorded. Waiting time and long tool arguments are shortened.
-The approval page (docs/make_approval_page.py) was added to the server after the recording, so it is inserted here.
+Requests, answers and the order of tool calls are shown as recorded. Waiting time and long tool arguments are shortened,
+and only some of the code lines the tool returned are drawn. The approval page (docs/make_approval_page.py) was off while
+recording, because nobody was there to click, so it is inserted here.
 Needs Pillow and Windows fonts.
 """
 
@@ -11,14 +12,16 @@ import json
 import re
 from functools import cache
 from pathlib import Path
+from typing import Any
 
 from PIL import Image, ImageChops, ImageDraw, ImageFont
 
 HERE = Path(__file__).parent
 W, H, TOP, FOOT, PAD, LINE = 1000, 624, 68, 34, 32, 31
 BG, PANEL, INK, DIM, ACCENT, USER, CODE = "#11223A", "#1A2F4D", "#EAF1F8", "#9DB2C9", "#5ECDB2", "#27476F", "#FFD48A"
+MARK = "#5A3B2E"  # behind the lines that matter
 REG, BOLD, MONO = "segoeui.ttf", "seguisb.ttf", "consola.ttf"
-STEPS = ("Ask in plain English", "The AI proposes a change", "You decide, in your browser")
+STEPS = ("Ask if it is really exploitable", "The AI proposes a change", "You decide, in your browser")
 Token = tuple[str, str, int, str]
 
 
@@ -95,11 +98,26 @@ def tall(lines) -> float:
     return sum(LINE if ln else LINE * 0.45 for ln in lines)
 
 
+def code_rows(result: str) -> list[tuple[str, bool]]:
+    """The recorded lines from where input comes in to the vulnerable call: (text, highlighted)."""
+    found = {e["at"].split(":")[0].rsplit("/", 1)[-1]: e["code"].split("\n") for e in json.loads(result)["code"]["code_around"]}
+    rows = []
+    for name, first, marks in (("GreetingController.java", "@PostMapping", ("@RequestParam", "render(")), ("MailTemplates.java", "String render", ("replace(",))):
+        rows.append((name, False))
+        start = next(i for i, line in enumerate(found[name]) if first in line)
+        for line in found[name][start:]:
+            number, text = line.split(": ", 1) if ": " in line else (line.rstrip(":"), "")
+            if text.strip() in ("}", ""):
+                break
+            rows.append((f"{number:>3}  {text[4:]}", any(m in text for m in marks)))
+    return rows
+
+
 def chat(k: float, step: int, blocks: list[tuple[str, str]], footer: str) -> Image.Image:
     c, y, items = Canvas(k), 0.0, []
     for kind, text in blocks:
-        lines = layout(text, W - 2 * PAD - (40 if kind == "user" else 0)) if kind != "tool" else []
-        h = {"user": tall(lines) + 20, "tool": 38, "say": tall(lines)}[kind]
+        lines = layout(text, W - 2 * PAD - (40 if kind == "user" else 0)) if kind in ("user", "say") else []
+        h = {"user": tall(lines) + 20, "tool": 38, "say": tall(lines), "code": 28 * len(text) + 24}[kind]
         items.append((kind, text, lines, y, h))
         y += h + 14
     shift = TOP + 20 - max(0.0, y - (H - TOP - FOOT - 24))
@@ -113,6 +131,14 @@ def chat(k: float, step: int, blocks: list[tuple[str, str]], footer: str) -> Ima
             c.box(PAD, t, PAD + width(text, MONO, 18) + 52, t + h, PANEL, 9)
             c.box(PAD + 14, t + 14, PAD + 24, t + 24, ACCENT, 5)
             c.text(PAD + 36, t + h / 2, text, MONO, 18, ACCENT, "lm")
+        elif kind == "code":
+            c.box(PAD, t, W - PAD, t + h, "#0B1829", 9)
+            for i, (row, marked) in enumerate(text):
+                y0 = t + 12 + 28 * i
+                if marked:
+                    c.box(PAD + 6, y0, W - PAD - 6, y0 + 28, MARK)
+                title = row.endswith(".java")
+                c.text(PAD + 18, y0 + 14, row, BOLD if title else MONO, 17, ACCENT if title else INK if marked else DIM, "lm")
         else:
             c.lines(lines, PAD, t)
     c.frame(step, footer)
@@ -164,27 +190,29 @@ def card(k: float, title: list[str], lines: list[tuple[str, str, int, str]]) -> 
 
 
 def short(tool: str, args: dict) -> str:
-    flat = {k: v for k, v in args.items() if k not in ("targets", "details")}
+    flat = {k: v for k, v in args.items() if k in ("project", "vuln_id", "confirmation_token")}
     if args.get("targets"):
         flat = {"vuln_id": args["targets"][0]["vuln_id"], "state": args["state"]}
-    if re.fullmatch(r"[0-9a-f-]{36}", str(flat.get("project"))):
-        flat.pop("project")
     return f"{tool}({', '.join(f'{k}={v!r}' for k, v in flat.items())})"
 
 
 def frames(k: float) -> list[tuple[Image.Image, int]]:
-    rows = [json.loads(x) for x in (HERE / "demo_sessions.jsonl").read_text(encoding="utf-8").splitlines()]
-    sessions = {r["id"]: r["transcript"] for r in rows}
-    footer = f"Replay of recorded {rows[0]['model']} sessions on sample data, shortened waiting times."
-    out = [(card(k, ["Ask your AI assistant", "what to fix first"], [("An MCP server for OWASP Dependency-Track", REG, 25, DIM)]), 2200)]
-    for step, cid in enumerate(("blast-02", "approval-01")):
-        blocks: list[tuple[str, str]] = []
+    session = json.loads((HERE / "demo_sessions.jsonl").read_text(encoding="utf-8").splitlines()[0])
+    turns: list[list[dict]] = []
+    for t in session["transcript"]:
+        if "user" in t:
+            turns.append([])
+        turns[-1].append(t)
+    footer = f"Replay of a recorded {session['model']} conversation on sample data, waiting times shortened."
+    out = [(card(k, ["Is that vulnerability", "really exploitable?"], [("Ask your AI assistant to check your code", REG, 25, DIM)]), 2400)]
+    for step, scene in enumerate((turns[0], turns[1] + turns[2])):
+        blocks: list[tuple[str, Any]] = []
         now = step
 
         def snap(ms: int) -> None:
             out.append((chat(k, now, blocks, footer), ms))  # noqa: B023
 
-        for t in sessions[cid]:
+        for t in scene:
             if "user" in t:
                 words = t["user"].split(" ")
                 blocks.append(("user", ""))
@@ -195,6 +223,9 @@ def frames(k: float) -> list[tuple[Image.Image, int]]:
             elif "tool" in t:
                 blocks.append(("tool", short(t["tool"], t["args"])))
                 snap(1000)
+                if t["tool"] == "dt_check_exploitability":
+                    blocks.append(("code", code_rows(t["result"])))
+                    snap(5000)
                 if t["tool"] == "dt_apply_analysis":
                     now = 2
                     bx, by = save_button()
@@ -209,11 +240,13 @@ def frames(k: float) -> list[tuple[Image.Image, int]]:
             elif t.get("assistant"):
                 parts = re.findall(r"\S+\s*", t["assistant"])
                 blocks.append(("say", ""))
-                for n in range(7, len(parts) + 7, 7):
+                bullets = t["assistant"].rfind("\n- ")
+                pause = len(re.findall(r"\S+\s*", t["assistant"][: t["assistant"].find("\n\n", bullets)])) if bullets > 0 else 0
+                for n in sorted({*range(7, len(parts), 7), len(parts), pause} - {0}):  # stop to read where the list ends
                     text = "".join(parts[:n])
                     blocks[-1] = ("say", text + ("**" if text.count("**") % 2 else "") + ("`" if text.count("`") % 2 else ""))
-                    snap(170)
-                out[-1] = (out[-1][0], 4800 if len(parts) > 40 else 2800)
+                    snap(5000 if n == pause else 170)
+                out[-1] = (out[-1][0], 3000)
     end = [("uvx dependency-track-mcp", MONO, 26, ACCENT), ("or one-click install for Claude Desktop", REG, 23, INK),
            ("github.com/gauravch-code/dependency-track-mcp", REG, 21, DIM)]
     out.append((card(k, ["Nothing is saved", "until you say yes"], end), 3800))
@@ -222,7 +255,7 @@ def frames(k: float) -> list[tuple[Image.Image, int]]:
 
 def main() -> None:
     shots = frames(1)
-    pages = [i for i, (_, ms) in enumerate(shots) if ms in (2200, 2600, 4800, 3800)]
+    pages = [i for i, (_, ms) in enumerate(shots) if ms >= 2400]
     both = Image.new("RGB", (W, H * len(pages)))  # one palette for all kinds of frame, so nothing flickers
     for n, i in enumerate(pages):
         both.paste(shots[i][0], (0, H * n))

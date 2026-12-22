@@ -5,6 +5,7 @@ Run: python docs/make_approval_page.py <path to Chrome or Edge>
 
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
 import tempfile
@@ -13,15 +14,12 @@ from pathlib import Path
 from dependency_track_mcp.approval import question
 from dependency_track_mcp.approval_page import _page, _question_page
 
-BLANK = {"state": "NOT_SET", "justification": None, "response": None, "details": None, "suppressed": False}
-CHANGE = {  # the change in the recorded session that docs/demo.gif replays
-    "vuln_id": "CVE-2022-42889",
-    "component": "org.apache.commons/commons-text@1.9",
-    "before": BLANK,
-    "after": {**BLANK, "state": "EXPLOITABLE"},
-}
+# the change in the recorded session that docs/demo.gif replays
+SESSION = json.loads(Path(__file__).with_name("demo_sessions.jsonl").read_text(encoding="utf-8").splitlines()[0])
+PREVIEW = next(t for t in SESSION["transcript"] if t.get("tool") == "dt_preview_analysis")
+PAYLOAD = {"project_label": "webshop 2.0", "changes": json.loads(PREVIEW["result"])["changes"], "comment": PREVIEW["args"].get("comment")}
 PAGES = {
-    "approval_page": _question_page(question({"project_label": "webshop 2.0", "changes": [CHANGE]})),
+    "approval_page": _question_page(question(PAYLOAD)),
     "approval_done": _page("Approved", "<h1>Approved</h1><p>The result appears in your chat. You can close this tab.</p>"),
 }
 
