@@ -10,7 +10,7 @@ from tests.fake_dt import FakeDependencyTrack
 
 async def test_tool_list_and_annotations(call):
     tools = {t.name: t for t in await call.client.list_tools()}
-    assert len(tools) == 11
+    assert len(tools) == 12
     assert tools["dt_list_findings"].annotations.read_only_hint is True
     assert tools["dt_apply_analysis"].annotations.read_only_hint is False
     for t in tools.values():
@@ -22,7 +22,7 @@ async def test_tool_list_and_annotations(call):
 async def test_read_only_mode_hides_write_tools():
     async with Client(make_server(FakeDependencyTrack(), read_only=True)) as client:
         names = {t.name for t in await client.list_tools()}
-    assert len(names) == 9
+    assert len(names) == 10
     assert not names & {"dt_preview_analysis", "dt_apply_analysis"}
 
 

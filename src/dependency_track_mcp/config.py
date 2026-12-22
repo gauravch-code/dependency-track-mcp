@@ -22,6 +22,11 @@ def _parse_bool(name: str, raw: str | None, default: bool) -> bool:
     raise ToolError(f"{name} must be true or false, got {raw!r}.")
 
 
+def _parse_path(raw: str | None) -> str | None:
+    value = (raw or "").strip().strip('"')
+    return None if not value or value.startswith("${") else value  # clients may pass an unfilled placeholder as is
+
+
 @dataclass(frozen=True)
 class Settings:
     url: str
@@ -31,6 +36,7 @@ class Settings:
     read_only: bool = False
     osv_alias_lookup: bool = True
     require_approval: bool = True
+    code_path: str | None = None
 
     @property
     def api_base(self) -> str:
@@ -70,6 +76,7 @@ class Settings:
             read_only=_parse_bool("DT_READ_ONLY", env.get("DT_READ_ONLY"), False),
             osv_alias_lookup=_parse_bool("DT_OSV_ALIAS_LOOKUP", env.get("DT_OSV_ALIAS_LOOKUP"), True),
             require_approval=_parse_bool("DT_REQUIRE_APPROVAL", env.get("DT_REQUIRE_APPROVAL"), True),
+            code_path=_parse_path(env.get("DT_CODE_PATH")),
         )
 
 

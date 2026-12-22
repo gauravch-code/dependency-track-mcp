@@ -8,7 +8,7 @@ A case passes when
 
 Argument rules: every expected argument must match. An argument the case does not mention must be left at
 its default, because an uncalled-for filter silently hides findings, except for the NEUTRAL ones below,
-which don't change which answer is right (page size, free-text notes, ...).
+which don't change which answer is right (page size, free-text notes, function names to search for, ...).
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-NEUTRAL = {"limit", "offset", "top", "sort_by", "merge_aliases", "details", "comment", "include_inactive"}
+NEUTRAL = {"limit", "offset", "top", "sort_by", "merge_aliases", "details", "comment", "include_inactive", "look_for"}
 # explicit values that mean the same as leaving the argument out
 DEFAULTS = {None, False, ""}
 

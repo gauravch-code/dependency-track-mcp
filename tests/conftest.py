@@ -12,9 +12,9 @@ from dependency_track_mcp.server import build_server
 from tests.fake_dt import API_KEY, BASE_URL, FakeDependencyTrack
 
 
-def make_server(fake: FakeDependencyTrack, *, read_only: bool = False, api_key: str = API_KEY, osv: bool = True, require_approval: bool = True):
+def make_server(fake: FakeDependencyTrack, *, read_only: bool = False, api_key: str = API_KEY, osv: bool = True, require_approval: bool = True, code_path: str | None = None):
     return build_server(
-        lambda: Settings(url=BASE_URL, api_key=api_key, osv_alias_lookup=osv, require_approval=require_approval),
+        lambda: Settings(url=BASE_URL, api_key=api_key, osv_alias_lookup=osv, require_approval=require_approval, code_path=code_path),
         transport=fake.transport(),
         osv_transport=fake.osv_transport(),
         read_only=read_only,
