@@ -18,7 +18,7 @@ def pick(want: Any, last: bool) -> Any:
         if "in" in want:
             return want["in"][-1 if last else 0]
         if "contains" in want:
-            return want["contains"]
+            return want.get("example", want["contains"])
         if "between" in want:
             return want["between"][1 if last else 0]
         return None

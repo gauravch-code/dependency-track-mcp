@@ -371,12 +371,14 @@ class FakeDependencyTrack:
         if r := m(r"/api/v1/vulnerability/source/(\w+)/vuln/([^/]+)", path):
             return _json(self._vuln_by_id(r[1], r[2]))
         if path == "/api/v1/component/identity":
+            # Like the real server: names match anywhere, and purl only counts when nothing else is given.
             cs = list(self.components.values())
-            for key in ("name", "version", "group"):
-                if q.get(key):
-                    cs = [c for c in cs if (c[key] or "") == q[key]]
-            if q.get("purl"):
-                cs = [c for c in cs if c["purl"].startswith(q["purl"])]
+            coordinates = [key for key in ("name", "version", "group") if q.get(key)]
+            for key in coordinates:
+                cs = [c for c in cs if q[key].lower() in (c[key] or "").lower()]
+            if not coordinates:
+                purl = (q.get("purl") or "").lower()
+                cs = [c for c in cs if c["purl"].lower().startswith(purl)] if purl.startswith("pkg:") else []
             if q.get("excludeInactiveProjects") == "true":
                 cs = [c for c in cs if self.projects[c["project"]]["active"]]
             out = []

@@ -202,6 +202,70 @@ async def test_find_component_usage(call):
     assert "Give a component name or a purl" in await call.error("dt_find_component_usage")
 
 
+def _add_component(fake, uuid, group, name, version, like="lodash"):
+    twin = next(c for c in fake.components.values() if c["name"] == like)
+    purl = f"pkg:npm/{group + '/' if group else ''}{name}@{version}"
+    fake.components[uuid] = {**twin, "uuid": uuid, "group": group, "name": name, "version": version, "purl": purl}
+
+
+async def test_component_usage_keeps_similar_names_apart(fake, call):
+    _add_component(fake, "x1", None, "lodash-es", "4.17.99")
+    r = await call("dt_find_component_usage", name="Lodash")
+    assert r["versions_in_use"] == ["4.17.11", "4.17.15", "4.17.20"]
+    assert r["also_matched"] == ["lodash-es@4.17.99"]
+    by_purl = await call("dt_find_component_usage", purl="pkg:npm/lodash")
+    assert by_purl["versions_in_use"] == r["versions_in_use"] and by_purl["also_matched"] == ["lodash-es@4.17.99"]
+
+
+async def test_component_usage_with_purl_and_version(call):
+    r = await call("dt_find_component_usage", purl="pkg:npm/lodash", version="4.17.20")
+    assert r["versions_in_use"] == ["4.17.20"]
+    assert {c for p in r["projects"] for c in p["components"]} == {"lodash@4.17.20"}
+
+
+async def test_component_usage_version_is_exact(fake, call):
+    _add_component(fake, "x1", None, "lodash", "14.17.20")
+    r = await call("dt_find_component_usage", name="lodash", version="4.17.20")
+    assert r["versions_in_use"] == ["4.17.20"] and r["also_matched"] == ["lodash@14.17.20"]
+    r = await call("dt_find_component_usage", purl="pkg:npm/lodash@4.17.2")
+    assert r["project_count"] == 0 and "lodash@4.17.20" in r["also_matched"]
+
+
+async def test_component_usage_ignores_the_v_in_go_versions(fake, call):
+    _add_component(fake, "x1", None, "github.com/gin-gonic/gin", "v1.9.1")
+    for version in ("1.9.1", "v1.9.1"):
+        r = await call("dt_find_component_usage", name="github.com/gin-gonic/gin", version=version)
+        assert r["versions_in_use"] == ["v1.9.1"] and "note" not in r
+    r = await call("dt_find_component_usage", name="lodash", version="v4.17.20")
+    assert r["versions_in_use"] == ["4.17.20"]
+
+
+async def test_component_usage_part_of_a_name(call):
+    r = await call("dt_find_component_usage", name="log4j")
+    assert r["project_count"] == 3  # webshop 1.9 and 2.0, payments-api
+    assert "No library named exactly 'log4j' was found; these names contain it" in r["note"]
+
+
+async def test_component_usage_name_with_its_group(fake, call):
+    _add_component(fake, "x1", "@angular", "core", "17.0.0")
+    _add_component(fake, "x2", None, "core-js", "3.0.0")
+    r = await call("dt_find_component_usage", name="@angular/core")
+    assert r["versions_in_use"] == ["17.0.0"]
+    r = await call("dt_find_component_usage", name="org.apache.logging.log4j:log4j-core")
+    assert r["project_count"] == 3
+    r = await call("dt_find_component_usage", name="@vue/core")
+    assert r["project_count"] == 0 and "also_matched" not in r
+
+
+async def test_component_usage_never_reads_a_bad_purl_as_unused(call):
+    for purl in ("lodash@4.17.20", "pkg:lodash", "pkg:npm/", "pkg:npm/@4.17.20"):
+        assert "is not a package URL" in await call.error("dt_find_component_usage", purl=purl)
+    r = await call("dt_find_component_usage", purl="pkg:npm/@angular/core@17.0.0")
+    assert r["project_count"] == 0
+    r = await call("dt_find_component_usage", name="left-pad")
+    assert r["project_count"] == 0 and "SBOM" in r["note"]
+
+
 async def test_policy_violations(call):
     r = await call("dt_list_policy_violations", project="webshop", version="2.0")
     assert r["total"] == 4 and r["by_state"] == {"FAIL": 2, "WARN": 1, "INFO": 1}

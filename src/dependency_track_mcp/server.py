@@ -45,6 +45,7 @@ from .triage import (
     matches_vuln_id,
     sort_key,
 )
+from .usage import PURL, find_components
 
 Severity = Literal["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO", "UNASSIGNED"]
 AnalysisStateT = Literal["EXPLOITABLE", "IN_TRIAGE", "FALSE_POSITIVE", "NOT_AFFECTED", "RESOLVED", "NOT_SET"]
@@ -663,23 +664,35 @@ def build_server(
     @mcp.tool(annotations=read)
     async def dt_find_component_usage(
         name: Annotated[
-            str | None, Field(default=None, max_length=255, description="Component name, e.g. 'log4j-core' or 'lodash'.")
+            str | None,
+            Field(default=None, max_length=255, description="Library name, e.g. 'log4j-core' or 'lodash'. Required unless purl is given."),
         ] = None,
         purl: Annotated[
             str | None,
-            Field(default=None, max_length=1000, description="Package URL, e.g. 'pkg:npm/lodash@4.17.20'."),
+            Field(
+                default=None,
+                max_length=1000,
+                description="Package URL, with or without a version, e.g. 'pkg:npm/lodash@4.17.20'. Used instead of name and group.",
+            ),
         ] = None,
-        version: Annotated[str | None, Field(default=None, max_length=255, description="Only this component version.")] = None,
+        version: Annotated[str | None, Field(default=None, max_length=255, description="Only this exact version of the library.")] = None,
         group: Annotated[
-            str | None, Field(default=None, max_length=255, description="Group or namespace, e.g. 'org.apache.logging.log4j'.")
+            str | None, Field(default=None, max_length=255, description="Narrows name to a group or namespace, e.g. 'org.apache.logging.log4j'.")
         ] = None,
     ) -> dict[str, Any]:
-        """Which projects use a given library, and in which versions ('where do we use lodash?')."""
+        """Find which projects use a library, and in which versions ('where do we use lodash?').
+
+        For questions about a library, whether or not it is vulnerable. To start from a CVE or GHSA, use
+        dt_find_affected_projects. Give name or purl. Covers active projects only. Similar names that were
+        left out, such as lodash-es for lodash, are listed in also_matched."""
+        name, purl, version, group = (v.strip() or None if v else None for v in (name, purl, version, group))
         if not name and not purl:
             raise ToolError("Give a component name or a purl.")
-        client = rt.client()
-        params = {"name": name, "purl": purl, "version": version, "group": group, "excludeInactiveProjects": True}
-        comps = await client.get_all("/v1/component/identity", params, max_items=2000)
+        if purl and not PURL.fullmatch(purl):
+            raise ToolError(f"'{purl}' is not a package URL. Use the form pkg:npm/lodash@4.17.20, or give a name instead.")
+        if purl:
+            name = group = None
+        comps, similar, note = await find_components(rt.client(), name=name, group=group, version=version, purl=purl)
         usage: dict[str, dict[str, Any]] = {}
         for c in comps:
             p = c.get("project") or {}
@@ -691,13 +704,20 @@ def build_server(
             if label not in entry["components"]:
                 entry["components"].append(label)
         rows = sorted(usage.values(), key=lambda r: ((r["project"] or "").lower(), str(r["project_version"] or "")))
-        versions = sorted({c.get("version") for c in comps if c.get("version")})
-        return {
-            "query": {k: v for k, v in params.items() if v and k != "excludeInactiveProjects"},
+        out = {
+            "query": {k: v for k, v in {"name": name, "purl": purl, "version": version, "group": group}.items() if v},
             "project_count": len(rows),
-            "versions_in_use": versions,
+            "versions_in_use": sorted({c.get("version") for c in comps if c.get("version")}),
             "projects": rows,
         }
+        labels = sorted({component_label(c) for c in similar} - {component_label(c) for c in comps})
+        if labels:
+            out["also_matched"] = labels[:20]
+            if len(labels) > 20:
+                out["also_matched_total"] = len(labels)
+        if note:
+            out["note"] = note
+        return out
 
     @mcp.tool(annotations=read)
     async def dt_list_policy_violations(
@@ -705,12 +725,19 @@ def build_server(
         version: VersionArg = None,
         violation_type: Annotated[
             Literal["SECURITY", "LICENSE", "OPERATIONAL"] | None,
-            Field(default=None, description="Only this kind of violation."),
+            Field(
+                default=None,
+                description="Only rules of this kind: LICENSE (licenses), SECURITY (vulnerabilities) or OPERATIONAL (e.g. age or version).",
+            ),
         ] = None,
-        include_suppressed: Annotated[bool, Field(description="Include suppressed violations.")] = False,
-        limit: Annotated[int, Field(ge=1, le=100, description="Maximum violations to return.")] = 25,
+        include_suppressed: Annotated[bool, Field(description="Also list violations someone suppressed.")] = False,
+        limit: Annotated[int, Field(ge=1, le=100, description="Maximum violations to return; total still counts them all.")] = 25,
     ) -> dict[str, Any]:
-        """A project's policy violations (license, security or operational rules), failures first."""
+        """List which of the organization's own policies a project breaks, such as a forbidden license.
+
+        Policies are rules set up in Dependency-Track, so an empty list can also mean none are set up. For
+        vulnerabilities use dt_list_findings; for just the number of violations, dt_project_risk_summary.
+        FAIL comes first, then WARN and INFO. The API key needs VIEW_POLICY_VIOLATION."""
         client = rt.client()
         rp = await resolve_project(client, project, version)
         raw = await client.get_all(
