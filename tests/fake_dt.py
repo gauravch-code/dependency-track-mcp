@@ -398,7 +398,10 @@ class FakeDependencyTrack:
             return _json(a)
         if r := m(r"/api/v1/vulnerability/source/(\w+)/vuln/([^/]+)/projects", path):
             vuln = self._vuln_by_id(r[1], r[2])
-            pus = {self._project_of(c) for c, v in self.findings if v == vuln["uuid"]}
+            # Suppressed findings don't count, except that 4.x forgets to check when inactive projects are included.
+            check = not self.version.startswith("4.") or q.get("excludeInactive") == "true"
+            pus = {self._project_of(c) for c, v in self.findings
+                   if v == vuln["uuid"] and not (check and (self.analyses.get((c, v)) or {}).get("isSuppressed"))}
             ps = [self.projects[u] for u in sorted(pus)]
             if q.get("excludeInactive") == "true":
                 ps = [p for p in ps if p["active"]]

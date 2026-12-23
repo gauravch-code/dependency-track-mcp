@@ -1,0 +1,42 @@
+# A throwaway Dependency-Track 4.x or 5.x with a small local vulnerability feed. Started and removed by conftest.py.
+# Nothing is kept: the data goes away with the containers.
+services:
+  feed:
+    image: python:3.13-slim
+    command: ["python", "/feed.py"]
+    volumes: ["./feed.py:/feed.py:ro"]
+    init: true
+
+  dt4:
+    profiles: ["4"]
+    image: dependencytrack/apiserver:${DT_VERSION}
+    depends_on: [feed]
+    environment:
+      EXTRA_JAVA_OPTIONS: -Xmx2g
+      SYSTEM_REQUIREMENT_CHECK_ENABLED: "false"
+      TELEMETRY_SUBMISSION_ENABLED_DEFAULT: "false"
+    ports: ["127.0.0.1::8080"]
+
+  dt5:
+    profiles: ["5"]
+    image: ghcr.io/dependencytrack/apiserver:${DT_VERSION}
+    depends_on:
+      feed: { condition: service_started }
+      postgres: { condition: service_healthy }
+    environment:
+      EXTRA_JAVA_OPTIONS: -Xmx2g
+      DT_DATASOURCE_URL: jdbc:postgresql://postgres:5432/dtrack
+      DT_DATASOURCE_USERNAME: dtrack
+      DT_DATASOURCE_PASSWORD: dtrack
+      DT_OUTBOUND_ALLOWED_DESTINATIONS: external,feed
+      DT_TELEMETRY_SUBMISSION_DEFAULT_ENABLED: "false"
+    ports: ["127.0.0.1::8080"]
+
+  postgres:
+    profiles: ["5"]
+    image: postgres:18-alpine
+    environment: { POSTGRES_DB: dtrack, POSTGRES_USER: dtrack, POSTGRES_PASSWORD: dtrack }
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U dtrack -d dtrack"]
+      interval: 2s
+      retries: 30

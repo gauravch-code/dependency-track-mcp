@@ -132,8 +132,28 @@ async def test_archived_projects_are_mentioned(fake, call):
     assert "legacy-portal" not in [p["name"] for p in r["affected_projects"]]
     assert "1 archived project" in r["note"]
     r = await call("dt_find_affected_projects", vuln_id="CVE-2021-44228", include_inactive=True)
-    assert "legacy-portal" in [p["name"] for p in r["affected_projects"]] and "archived" not in r.get("note", "")
+    assert "legacy-portal" in [p["name"] for p in r["affected_projects"]] and "include_inactive" not in r.get("note", "")
     assert "archived" in (await call("dt_list_findings", project="legacy-portal"))["note"]
+
+
+async def test_a_project_whose_finding_was_hidden_is_not_affected(fake, call):
+    # webshop 2.0 and payments-api both have it; in webshop 2.0 someone suppressed it as a false positive
+    r = await call("dt_find_affected_projects", vuln_id="CVE-2020-36518")
+    assert [p["name"] for p in r["affected_projects"]] == ["payments-api"]
+    r = await call("dt_find_affected_projects", vuln_id="CVE-2020-36518", include_inactive=True)
+    assert [p["name"] for p in r["affected_projects"]] == ["payments-api"]
+    r = await call("dt_explain_finding", project="payments-api", vuln_id="CVE-2020-36518")
+    assert r["also_affects_projects"]["count"] == 0
+
+
+async def test_4x_may_list_an_archived_project_whose_finding_was_hidden_and_says_so(fake, call):
+    hidden = fake.add_project("attic", "1.0", components=[("lodash", "4.17.20")], findings=[5], active=False)
+    for (c, v) in fake.findings:
+        if fake.components[c]["project"] == hidden:
+            fake.analyses[(c, v)] = {"analysisState": "NOT_AFFECTED", "isSuppressed": True, "analysisComments": []}
+    r = await call("dt_find_affected_projects", vuln_id="CVE-2021-23337", include_inactive=True)
+    listed = "attic" in [p["name"] for p in r["affected_projects"]]
+    assert listed == fake.version.startswith("4.") == ("even if the finding was suppressed" in r.get("note", ""))
 
 
 async def test_an_active_version_wins_over_a_newer_archived_one(fake, call):

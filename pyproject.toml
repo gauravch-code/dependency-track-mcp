@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "dependency-track-mcp"
-version = "0.2.2"
+version = "0.2.3"
 description = "MCP server for OWASP Dependency-Track: triage vulnerabilities, prioritize by KEV/EPSS, and record VEX analysis decisions with a preview-before-write step."
 readme = "README.md"
 license = "MIT"

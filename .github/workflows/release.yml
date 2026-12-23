@@ -29,8 +29,11 @@ jobs:
           name: dist
           path: dist/
 
+  live:
+    uses: ./.github/workflows/live.yml
+
   pypi:
-    needs: build
+    needs: [build, live]
     runs-on: ubuntu-latest
     environment: pypi
     permissions:

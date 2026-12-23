@@ -474,7 +474,7 @@ def build_server(
                     "detected_by": (f.get("attribution") or {}).get("analyzerIdentity"),
                 }
             )
-        others = [p for p in await _affected_projects(client, vuln.get("source"), vuln.get("vulnId")) if p.pop("active")]
+        others = await _affected_projects(client, vuln.get("source"), vuln.get("vulnId"))
         others = [p for p in others if p["uuid"] != rp.uuid]
         row = compact_finding(hits[0], description_chars=600)
         out = {
@@ -666,13 +666,14 @@ def build_server(
                 "note": f"Dependency-Track has no record of {vid} or its aliases, so no project is known to be "
                 f"affected. If it is very new, the vulnerability feeds may not have it yet.{hint}",
             }
-        seen: dict[str, dict[str, Any]] = {}
+        active: dict[str, dict[str, Any]] = {}
+        archived: dict[str, dict[str, Any]] = {}
         for source, alias_id in ids:
-            for p in await _affected_projects(client, source, alias_id):
-                seen.setdefault(p["uuid"], {**p, "matched_as": alias_id})
-        active = [p for p in seen.values() if p.pop("active")]
-        archived = len(seen) - len(active)
-        projects = sorted(seen.values() if include_inactive else active, key=lambda p: (p["name"].lower(), str(p["version"] or "")))
+            for found, only_archived in ((active, False), (archived, True)):
+                for p in await _affected_projects(client, source, alias_id, archived=only_archived):
+                    found.setdefault(p["uuid"], {**p, "matched_as": alias_id})
+        projects = [*active.values(), *(archived.values() if include_inactive else ())]
+        projects.sort(key=lambda p: (p["name"].lower(), str(p["version"] or "")))
         row = compact_finding({"vulnerability": vuln, "component": {}})
         out = {
             "vuln_id": vid,
@@ -688,10 +689,12 @@ def build_server(
         notes = []
         if osv_aliases:
             notes.append(f"Matched through aliases from osv.dev: {', '.join(osv_aliases)}.")
-        elif not seen and not _alias_pairs(vuln):
+        elif not active and not archived and not _alias_pairs(vuln):
             notes.append(f"No project has a finding recorded under {vid}." + not_found_hint(vid))
         if archived and not include_inactive:
-            notes.append(f"{archived} archived project(s) also have it; include_inactive=true lists them.")
+            notes.append(f"{len(archived)} archived project(s) also have it; include_inactive=true lists them.")
+        if archived and await _is_v4(client):
+            notes.append("Dependency-Track 4.x counts an archived project even if the finding was suppressed there.")
         if notes:
             out["note"] = " ".join(notes)
         if not out["recorded_as"]:
@@ -1300,21 +1303,26 @@ def _alias_pairs(vuln: dict[str, Any]) -> list[tuple[str, str]]:
     return pairs
 
 
-async def _affected_projects(client: DTClient, source: str | None, vuln_id: str | None) -> list[dict[str, Any]]:
-    """Projects with an unsuppressed finding, archived ones included (see ``active``)."""
+async def _affected_projects(
+    client: DTClient, source: str | None, vuln_id: str | None, *, archived: bool = False
+) -> list[dict[str, Any]]:
+    """Active projects with an unsuppressed finding, or only the archived ones.
+
+    Asked separately, because 4.x returns suppressed findings too as soon as inactive projects are included."""
     if not source or not vuln_id:
         return []
     try:
         projects = await client.get_all(
             f"/v1/vulnerability/source/{source}/vuln/{vuln_id}/projects",
-            {"excludeInactive": False},
+            {"excludeInactive": not archived},
             max_items=MAX_PROJECTS,
         )
     except NotFound:
         return []
     return [
-        {"name": p.get("name"), "version": p.get("version"), "uuid": p.get("uuid"), "active": p.get("active") is not False}
+        {"name": p.get("name"), "version": p.get("version"), "uuid": p.get("uuid")}
         for p in projects
+        if not archived or p.get("active") is False
     ]
 
 

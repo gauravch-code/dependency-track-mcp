@@ -1,0 +1,47 @@
+# Every tool against a real Dependency-Track 4.x and 5.x, in Docker (see live_tests/).
+# A release has to pass it with the versions in live_tests/versions.json. Once a week, and when started by hand,
+# it runs with the newest releases of Dependency-Track instead, to notice early when one of them changes something.
+name: Real Dependency-Track
+
+on:
+  workflow_call:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 14 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  versions:
+    runs-on: ubuntu-latest
+    outputs:
+      list: ${{ steps.pick.outputs.list }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: pick
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          list=$(cat live_tests/versions.json)
+          if [ "$GITHUB_EVENT_NAME" != push ]; then  # push: called by release.yml
+            tags=$(gh api "repos/DependencyTrack/dependency-track/releases?per_page=100" --jq '.[] | select(.prerelease or .draft | not) | .tag_name')
+            newest() { grep -E "^$1\.[0-9]+\.[0-9]+$" <<< "$tags" | sort -V | tail -1; }
+            list=$(jq -cn --arg a "$(newest 4)" --arg b "$(newest 5)" '[$a, $b] | map(select(. != ""))')
+          fi
+          echo "$list"
+          echo "list=$list" >> "$GITHUB_OUTPUT"
+
+  test:
+    needs: versions
+    strategy:
+      fail-fast: false
+      matrix:
+        dependency-track: ${{ fromJSON(needs.versions.outputs.list) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+      - run: uv sync --locked --extra dev
+      - run: uv run pytest live_tests -q --dt "${{ matrix.dependency-track }}"

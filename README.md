@@ -222,8 +222,16 @@ uv sync --extra dev --extra evals
 uv run pytest
 ```
 
-The tests use a fake Dependency-Track, so they need no server or key. `python scripts/build_bundle.py` builds the Claude Desktop
-bundle (needs Node.js). Bug reports are welcome in [issues](https://github.com/gauravch-code/dependency-track-mcp/issues); please leave
-out API keys and project names.
+These tests use a fake Dependency-Track, so they need no server or key. A second set runs every tool against a real
+Dependency-Track 4.x and 5.x in Docker, with its own sample projects, and removes it afterwards:
+
+```
+uv run pytest live_tests
+```
+
+Every release has to pass both. The second set also runs weekly with the newest Dependency-Track versions.
+
+`python scripts/build_bundle.py` builds the Claude Desktop bundle (needs Node.js). Bug reports are welcome in
+[issues](https://github.com/gauravch-code/dependency-track-mcp/issues); please leave out API keys and project names.
 
 MIT licensed. An independent project, not affiliated with OWASP or Dependency-Track.
