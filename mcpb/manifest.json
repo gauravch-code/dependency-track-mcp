@@ -2,7 +2,7 @@
   "manifest_version": "0.4",
   "name": "dependency-track-mcp",
   "display_name": "Dependency-Track",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Triage OWASP Dependency-Track vulnerabilities, with a preview before every change.",
   "long_description": "Ask which vulnerabilities to fix first, which projects a CVE hits, and what changed between two versions of a project. Findings are ranked by known exploitation (CISA KEV) and exploit probability (EPSS). Triage decisions are shown as a preview and saved only after you approve them.\n\nNeeds a running Dependency-Track 4.x or 5.x server and an API key.",
   "author": {

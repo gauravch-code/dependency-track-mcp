@@ -13,6 +13,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Any, Literal
+from urllib.parse import quote
 
 import httpx
 from fastmcp import Context, FastMCP
@@ -30,7 +31,7 @@ from .confirm import Confirmations
 from .aliases import OsvAliases
 from .enrich import ScoreEnricher
 from .exploitability import DECISION_GUIDE, dependency_paths, open_questions, parents_in_graph, read_evidence, search_view
-from .resolve import lookup_vulnerability, normalize_vuln_id, resolve_project
+from .resolve import ResolvedProject, is_collection, lookup_vulnerability, normalize_vuln_id, resolve_project
 from .triage import (
     ANALYSIS_STATES,
     HIGH_EPSS,
@@ -46,6 +47,11 @@ from .triage import (
     sort_key,
 )
 from .usage import PURL, find_components
+
+# Far above normal sizes; an answer that hits one of these says that it is incomplete.
+MAX_FINDINGS = 20_000
+MAX_PROJECTS = 10_000
+MAX_CHILDREN = 25  # child projects named in an answer
 
 Severity = Literal["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO", "UNASSIGNED"]
 AnalysisStateT = Literal["EXPLOITABLE", "IN_TRIAGE", "FALSE_POSITIVE", "NOT_AFFECTED", "RESOLVED", "NOT_SET"]
@@ -167,11 +173,13 @@ def build_server(
         """A project's findings, with EPSS/KEV borrowed from CVE records where the finding has none."""
         client = rt.client()
         try:
-            data = await client.get(f"/v1/finding/project/{uuid}", {"suppressed": suppressed}, needs="VIEW_VULNERABILITY")
+            # Dependency-Track 5 sends 100 at a time, 4.x all at once.
+            data = await client.get_all(
+                f"/v1/finding/project/{uuid}", {"suppressed": suppressed}, max_items=MAX_FINDINGS, needs="VIEW_VULNERABILITY"
+            )
         except NotFound:
             return [], []
-        data = data or []
-        notes: list[str] = []
+        notes = [cut] if (cut := data.cut_note("findings")) else []
         if enrich and data:
             skipped = await rt.enricher().enrich(client, data)
             borrowed = sum(1 for f in data if (f.get("vulnerability") or {}).get("_scores_from"))
@@ -203,6 +211,11 @@ def build_server(
         recorded = sorted({f["vulnerability"].get("vulnId") for f in hits})
         return hits, f"{vid} is recorded in Dependency-Track as {', '.join(recorded)} (same issue, alias from osv.dev)."
 
+    async def not_a_finding(rp: ResolvedProject, vid: str, then: str = "") -> str:
+        if is_collection(rp.data):
+            return f"{vid} is not a finding in {rp.label}. {await _collection_note(rt.client(), rp)}"
+        return f"{vid} is not a finding in {rp.label}{then}.{not_found_hint(vid)}"
+
     def not_found_hint(vid: str) -> str:
         if rt.aliases().enabled:
             extra = f" ({rt.aliases().last_error})" if rt.aliases().last_error else ""
@@ -217,7 +230,7 @@ def build_server(
     @mcp.tool(annotations=read)
     async def dt_find_projects(
         search: Annotated[
-            str | None, Field(default=None, max_length=255, description="Part of a project name to search for.")
+            str | None, Field(default=None, max_length=255, description="Part of a project name, or a whole tag, to search for.")
         ] = None,
         tag: Annotated[str | None, Field(default=None, max_length=255, description="Only projects with this tag.")] = None,
         include_inactive: Annotated[bool, Field(description="Also list inactive (archived) projects.")] = False,
@@ -227,20 +240,26 @@ def build_server(
 
         Use this to find a project's exact name and versions before other calls."""
         client = rt.client()
-        if tag:
-            projects = await client.get_all(
-                f"/v1/project/tag/{tag}", {"excludeInactive": not include_inactive}, max_items=1000
-            )
-            if search:
-                projects = [p for p in projects if search.lower() in (p.get("name") or "").lower()]
-        else:
-            params: dict[str, Any] = {"excludeInactive": not include_inactive}
-            if search:
-                params["searchText"] = search
-            projects = await client.get_all("/v1/project", params, max_items=1000)
+        search = (search or "").strip().lower()
+        tag = (tag or "").strip().lower()  # Dependency-Track stores tags in lower case
+
+        async def find(*, active_only: bool) -> tuple[list[dict[str, Any]], int, str | None]:
+            path = f"/v1/project/tag/{quote(tag, safe='')}" if tag else "/v1/project"
+            params = {"excludeInactive": active_only, "searchText": search if search and not tag else None}
+            found = await client.get_all(path, params, max_items=MAX_PROJECTS)
+            # 4.x reads a dot in the search text as "any character", so check the names here too.
+            kept = [p for p in found if search in (p.get("name") or "").lower() or (not tag and search in _tags(p))]
+            return kept, found.total - (len(found) - len(kept)), found.cut_note("projects")
+
+        projects, total, note = await find(active_only=not include_inactive)
+        if not projects and not include_inactive and (archived := (await find(active_only=False))[1]):
+            note = f"No active project matches, but {archived} archived (inactive) one(s) do; include_inactive=true lists them."
         rows = [_project_row(p) for p in projects]
         rows.sort(key=lambda r: (r["name"].lower(), str(r["version"] or "")))
-        return {"total": len(rows), "returned": min(len(rows), limit), "projects": rows[:limit]}
+        out: dict[str, Any] = {"total": total, "returned": min(len(rows), limit), "projects": rows[:limit]}
+        if note:
+            out["note"] = note
+        return out
 
     @mcp.tool(annotations=read)
     async def dt_portfolio_overview(
@@ -251,14 +270,19 @@ def build_server(
         Good first call for questions like 'how are we doing?' or 'which apps need attention?'."""
         client = rt.client()
         metrics_task = client.get("/v1/metrics/portfolio/current")
-        projects_task = client.get_all("/v1/project", {"excludeInactive": True}, max_items=5000)
-        metrics, projects = await asyncio.gather(metrics_task, projects_task)
+        projects_task = client.get_all("/v1/project", {"excludeInactive": True}, max_items=MAX_PROJECTS)
+        metrics, found = await asyncio.gather(metrics_task, projects_task)
         metrics = metrics or {}
-        note = None
+        notes = [cut] if (cut := found.cut_note("projects")) else []
+        projects = [p for p in found if not is_collection(p)]  # they would count their children twice
+        if len(projects) < len(found):
+            notes.append(
+                f"{len(found) - len(projects)} collection project(s) left out: they only add up their child projects, which are counted."
+            )
         newest_bom = max((p.get("lastBomImport") or 0 for p in projects), default=0)
         if projects and (metrics.get("lastOccurrence") or 0) < newest_bom:
             metrics = _sum_project_metrics(projects)
-            note = (
+            notes.append(
                 "Dependency-Track's portfolio snapshot (refreshed hourly) predates the latest BOM upload, "
                 "so these totals were added up from current per-project metrics."
             )
@@ -278,8 +302,8 @@ def build_server(
             "metrics_as_of": iso(metrics.get("lastOccurrence")),
             "riskiest_projects": rows[:top],
         }
-        if note:
-            out["note"] = note
+        if notes:
+            out["note"] = " ".join(notes)
         return out
 
     @mcp.tool(annotations=read)
@@ -310,13 +334,20 @@ def build_server(
             "policy_violations": violations,
             "top_findings": [_slim(r) for r in rows[:top]],
         }
+        collection = is_collection(rp.data)
+        if collection:
+            children = [_project_row(p) for p in await _children(client, rp.uuid)]
+            children.sort(key=lambda r: (-(r["risk_score"] or 0), r["name"]))
+            out["child_projects"] = [{k: r[k] for k in ("name", "version", "uuid", "risk_score", "counts")} for r in children[:MAX_CHILDREN]]
         notes = [n for n in (rp.note, violations_note, *score_notes) if n]
         if rows and all(r["epss"] is None for r in rows):
             notes.append(
                 "No finding has an EPSS score (Dependency-Track attaches EPSS to CVE records only, so "
                 "GHSA/OSV findings have none); priorities rest on severity and KEV alone."
             )
-        if not raw:
+        if collection:
+            notes.append(await _collection_note(client, rp, children))
+        elif not raw:
             notes.append(
                 "No findings. Either the project is clean or no BOM has been analyzed yet "
                 f"(last BOM upload: {out['last_bom_upload'] or 'never'})."
@@ -402,6 +433,8 @@ def build_server(
         if offset + limit < len(rows):
             out["next_offset"] = offset + limit
         notes = [n for n in (rp.note, alias_note, *score_notes) if n]
+        if is_collection(rp.data):
+            notes.append(await _collection_note(client, rp))
         if notes:
             out["note"] = " ".join(notes)
         return out
@@ -424,9 +457,7 @@ def build_server(
         vid = normalize_vuln_id(vuln_id)
         hits, alias_note = await match_findings(await project_findings(rp.uuid, suppressed=True), vid)
         if not hits:
-            raise ToolError(
-                f"{vid} is not a finding in {rp.label}.{not_found_hint(vid)} Use dt_list_findings to see its findings."
-            )
+            raise ToolError(f"{await not_a_finding(rp, vid)} Use dt_list_findings to see its findings.")
         hits = _filter_component(hits, component, vid, rp.label, allow_all=True)
         vuln = hits[0]["vulnerability"]
         details = await _vulnerability_details(client, vuln)
@@ -443,7 +474,7 @@ def build_server(
                     "detected_by": (f.get("attribution") or {}).get("analyzerIdentity"),
                 }
             )
-        others = await _affected_projects(client, vuln.get("source"), vuln.get("vulnId"))
+        others = [p for p in await _affected_projects(client, vuln.get("source"), vuln.get("vulnId")) if p.pop("active")]
         others = [p for p in others if p["uuid"] != rp.uuid]
         row = compact_finding(hits[0], description_chars=600)
         out = {
@@ -475,7 +506,7 @@ def build_server(
             "occurrences": occurrences,
             "also_affects_projects": {"count": len(others), "projects": others[:10]},
         }
-        notes = [alias_note] if alias_note else []
+        notes = [n for n in (rp.note, alias_note) if n]
         if len({f["vulnerability"].get("vulnId") for f in hits}) > 1:
             notes.append(f"Several records match; details are for {vuln.get('vulnId')}.")
         if notes:
@@ -515,9 +546,7 @@ def build_server(
         vid = normalize_vuln_id(vuln_id)
         hits, alias_note = await match_findings(await project_findings(rp.uuid, suppressed=True), vid)
         if not hits:
-            raise ToolError(
-                f"{vid} is not a finding in {rp.label}.{not_found_hint(vid)} Use dt_list_findings to see its findings."
-            )
+            raise ToolError(f"{await not_a_finding(rp, vid)} Use dt_list_findings to see its findings.")
         if component or len({_library_key(f["component"]) for f in hits}) > 1:
             hits = _filter_component(hits, component, vid, rp.label, allow_all=False)
         vuln, comp = hits[0]["vulnerability"], hits[0]["component"]
@@ -608,7 +637,8 @@ def build_server(
     ) -> dict[str, Any]:
         """Which projects in the portfolio are affected by a vulnerability ('are we hit by log4shell?').
 
-        Searches the ID and its known aliases (a GHSA also matches its CVE)."""
+        Searches the ID and its known aliases (a GHSA also matches its CVE). Leaves out projects where
+        the finding was suppressed."""
         client = rt.client()
         vid = normalize_vuln_id(vuln_id)
         vuln = await lookup_vulnerability(client, vid)
@@ -638,9 +668,11 @@ def build_server(
             }
         seen: dict[str, dict[str, Any]] = {}
         for source, alias_id in ids:
-            for p in await _affected_projects(client, source, alias_id, include_inactive=include_inactive):
+            for p in await _affected_projects(client, source, alias_id):
                 seen.setdefault(p["uuid"], {**p, "matched_as": alias_id})
-        projects = sorted(seen.values(), key=lambda p: (p["name"].lower(), str(p["version"] or "")))
+        active = [p for p in seen.values() if p.pop("active")]
+        archived = len(seen) - len(active)
+        projects = sorted(seen.values() if include_inactive else active, key=lambda p: (p["name"].lower(), str(p["version"] or "")))
         row = compact_finding({"vulnerability": vuln, "component": {}})
         out = {
             "vuln_id": vid,
@@ -653,10 +685,15 @@ def build_server(
             "affected_project_count": len(projects),
             "affected_projects": projects,
         }
+        notes = []
         if osv_aliases:
-            out["note"] = f"Matched through aliases from osv.dev: {', '.join(osv_aliases)}."
-        elif not projects and not _alias_pairs(vuln):
-            out["note"] = f"No project has a finding recorded under {vid}." + not_found_hint(vid)
+            notes.append(f"Matched through aliases from osv.dev: {', '.join(osv_aliases)}.")
+        elif not seen and not _alias_pairs(vuln):
+            notes.append(f"No project has a finding recorded under {vid}." + not_found_hint(vid))
+        if archived and not include_inactive:
+            notes.append(f"{archived} archived project(s) also have it; include_inactive=true lists them.")
+        if notes:
+            out["note"] = " ".join(notes)
         if not out["recorded_as"]:
             del out["recorded_as"]
         return out
@@ -754,8 +791,11 @@ def build_server(
             "by_state": count_by(rows, "violation_state", ["FAIL", "WARN", "INFO"]),
             "violations": rows[:limit],
         }
-        if rp.note:
-            out["note"] = rp.note
+        notes = [n for n in (rp.note, raw.cut_note("violations")) if n]
+        if is_collection(rp.data):
+            notes.append(await _collection_note(client, rp))
+        if notes:
+            out["note"] = " ".join(notes)
         return out
 
     @mcp.tool(annotations=read)
@@ -777,19 +817,25 @@ def build_server(
             c = f["component"]
             return (f"{c.get('group') or ''}/{c.get('name')}".lower(), (f["vulnerability"].get("vulnId") or "").upper())
 
-        old_by, new_by = {key(f): f for f in old_f}, {key(f): f for f in new_f}
-        introduced = [compact_finding(new_by[k]) for k in new_by.keys() - old_by.keys()]
-        fixed = [compact_finding(old_by[k]) for k in old_by.keys() - new_by.keys()]
+        # A project can hold several versions of one library, each with its own finding and decision.
+        old_by: dict[tuple[str, str], list[dict[str, Any]]] = {}
+        for f in old_f:
+            old_by.setdefault(key(f), []).append(f)
+        new_keys = {key(f) for f in new_f}
+        introduced = [compact_finding(f) for f in new_f if key(f) not in old_by]
+        fixed = [compact_finding(f) for f in old_f if key(f) not in new_keys]
         carried, needs_carry = [], []
-        for k in new_by.keys() & old_by.keys():
-            row = compact_finding(new_by[k])
-            row["previous_analysis_state"] = analysis_state(old_by[k])
+        for f in new_f:
+            if key(f) not in old_by:
+                continue
+            row = compact_finding(f)
+            row["previous_analysis_state"] = _previous_state(f, old_by[key(f)])
             carried.append(row)
             if row["analysis_state"] == "NOT_SET" and row["previous_analysis_state"] != "NOT_SET":
                 needs_carry.append(row)
         for rows in (introduced, fixed, carried, needs_carry):
             rows.sort(key=sort_key)
-        return {
+        out = {
             "project": project,
             "from": old.ref(),
             "to": new.ref(),
@@ -802,6 +848,10 @@ def build_server(
                 {**_slim(r), "previous_analysis_state": r["previous_analysis_state"]} for r in needs_carry[:limit]
             ],
         }
+        notes = [n for rp in (old, new) for n in (rp.note, await _collection_note(client, rp) if is_collection(rp.data) else None) if n]
+        if notes:
+            out["note"] = " ".join(notes)
+        return out
 
     # ------------------------------------------------------------------ write tools
 
@@ -861,7 +911,7 @@ def build_server(
                 vid = normalize_vuln_id(t.vuln_id)
                 hits, alias_note = await match_findings(findings, vid)
                 if not hits:
-                    raise ToolError(f"{vid} is not a finding in {rp.label}, so it can't be triaged there.{not_found_hint(vid)}")
+                    raise ToolError(await not_a_finding(rp, vid, ", so it can't be triaged there"))
                 if alias_note:
                     alias_notes.append(alias_note)
                 for f in _filter_component(hits, t.component, vid, rp.label, allow_all=True):
@@ -878,7 +928,7 @@ def build_server(
                         )
             if len(resolved) > 50:
                 raise ToolError(f"That would change {len(resolved)} findings; the limit per change is 50.")
-            changes, warnings = [], list(alias_notes)
+            changes, warnings = [], [*([rp.note] if rp.note else []), *alias_notes]
             for r in resolved:
                 before = await _get_analysis(client, rp.uuid, r["component_uuid"], r["vulnerability_uuid"])
                 after = {
@@ -1134,6 +1184,10 @@ def _filter_component(
     return hits
 
 
+def _tags(p: dict[str, Any]) -> list[str]:
+    return [t["name"] for t in p.get("tags") or [] if isinstance(t, dict) and t.get("name")]
+
+
 def _project_row(p: dict[str, Any]) -> dict[str, Any]:
     m = p.get("metrics") or {}
     return {
@@ -1143,7 +1197,7 @@ def _project_row(p: dict[str, Any]) -> dict[str, Any]:
         "active": p.get("active", True),
         "is_latest": p.get("isLatest"),
         "classifier": p.get("classifier"),
-        "tags": [t.get("name") for t in p.get("tags") or [] if isinstance(t, dict)],
+        "tags": _tags(p),
         "last_bom_upload": iso(p.get("lastBomImport")),
         "risk_score": p.get("lastInheritedRiskScore", m.get("inheritedRiskScore")),
         "counts": _severity_counts(m) if m else None,
@@ -1246,18 +1300,44 @@ def _alias_pairs(vuln: dict[str, Any]) -> list[tuple[str, str]]:
     return pairs
 
 
-async def _affected_projects(client: DTClient, source: str | None, vuln_id: str | None, *, include_inactive: bool = False):
+async def _affected_projects(client: DTClient, source: str | None, vuln_id: str | None) -> list[dict[str, Any]]:
+    """Projects with an unsuppressed finding, archived ones included (see ``active``)."""
     if not source or not vuln_id:
         return []
     try:
         projects = await client.get_all(
             f"/v1/vulnerability/source/{source}/vuln/{vuln_id}/projects",
-            {"excludeInactive": not include_inactive},
-            max_items=2000,
+            {"excludeInactive": False},
+            max_items=MAX_PROJECTS,
         )
     except NotFound:
         return []
-    return [{"name": p.get("name"), "version": p.get("version"), "uuid": p.get("uuid")} for p in projects]
+    return [
+        {"name": p.get("name"), "version": p.get("version"), "uuid": p.get("uuid"), "active": p.get("active") is not False}
+        for p in projects
+    ]
+
+
+async def _children(client: DTClient, project_uuid: str) -> list[dict[str, Any]]:
+    return await client.get_all(f"/v1/project/{project_uuid}/children", {"excludeInactive": True}, max_items=MAX_PROJECTS)
+
+
+async def _collection_note(client: DTClient, rp: ResolvedProject, children: list[dict[str, Any]] | None = None) -> str:
+    if children is None:
+        children = await _children(client, rp.uuid)
+    names = [" ".join(x for x in (p.get("name"), p.get("version")) if x) for p in children]
+    more = f" and {len(names) - MAX_CHILDREN} more" if len(names) > MAX_CHILDREN else ""
+    return (
+        f"{rp.label} is a collection project: it only adds up its child projects and has no findings of its own. "
+        + (f"Ask about a child project: {', '.join(names[:MAX_CHILDREN])}{more}." if names else "It has no active child projects.")
+    )
+
+
+def _previous_state(finding: dict[str, Any], old: list[dict[str, Any]]) -> str:
+    """The decision on the same finding in the older version, from the same library version if it had several."""
+    same = [f for f in old if f["component"].get("version") == finding["component"].get("version")]
+    states = [analysis_state(f) for f in same or old]
+    return next((s for s in states if s != "NOT_SET"), "NOT_SET")
 
 
 async def _vulnerability_details(client: DTClient, vuln: dict[str, Any]) -> dict[str, Any]:

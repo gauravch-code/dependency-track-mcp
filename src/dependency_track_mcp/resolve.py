@@ -37,8 +37,13 @@ class ResolvedProject:
         return {"name": self.data.get("name"), "version": self.data.get("version"), "uuid": self.uuid}
 
 
+def is_collection(project: dict[str, Any]) -> bool:
+    """A collection project only adds up its child projects; it has no components or findings itself."""
+    return (project.get("collectionLogic") or "NONE") != "NONE"
+
+
 def _versions(projects: list[dict[str, Any]]) -> str:
-    vs = [p.get("version") or "(no version)" for p in projects]
+    vs = [p.get("version") or f"(no version, UUID {p.get('uuid')})" for p in projects]
     return ", ".join(vs[:15]) + (f" and {len(vs) - 15} more" if len(vs) > 15 else "")
 
 
@@ -49,7 +54,16 @@ async def resolve_project(
 
     With a name alone and several versions, reads pick the version flagged as latest (and say
     so in ``note``); writes pass ``exact=True`` and get an error listing the versions instead.
+    Upper and lower case only matter when two names differ in nothing else.
     """
+    found = await _resolve(client, project, version, exact=exact)
+    if found.data.get("active") is False:
+        archived = f"{found.label} is archived (inactive) in Dependency-Track."
+        found.note = f"{found.note} {archived}" if found.note else archived
+    return found
+
+
+async def _resolve(client: DTClient, project: str, version: str | None, *, exact: bool) -> ResolvedProject:
     project = (project or "").strip()
     version = version.strip() if version else None
     if not project:
@@ -66,6 +80,9 @@ async def resolve_project(
             return ResolvedProject(await client.get("/v1/project/lookup", {"name": project, "version": version}))
         except NotFound:
             same_name = await _by_exact_name(client, project)
+            same_version = [p for p in same_name if (p.get("version") or "").lower() == version.lower()]
+            if len(same_version) == 1:
+                return ResolvedProject(same_version[0])
             if same_name:
                 raise ToolError(
                     f"Project '{project}' has no version '{version}'. Versions: {_versions(same_name)}."
@@ -73,6 +90,8 @@ async def resolve_project(
             raise ToolError(await _not_found_message(client, project)) from None
 
     matches = await _by_exact_name(client, project)
+    if not matches and len(parts := project.rsplit(None, 1)) == 2:  # "webshop 2.0", as shown in answers
+        matches = [p for p in await _by_exact_name(client, parts[0]) if (p.get("version") or "").lower() == parts[1].lower()]
     if not matches:
         raise ToolError(await _not_found_message(client, project))
     if len(matches) == 1:
@@ -82,12 +101,13 @@ async def resolve_project(
             f"Project '{project}' has {len(matches)} versions ({_versions(matches)}). "
             "Say which version to change."
         )
-    latest = [p for p in matches if p.get("isLatest")]
-    chosen = latest[0] if latest else max(matches, key=lambda p: p.get("lastBomImport") or 0)
+    current = [p for p in matches if p.get("active") is not False] or matches
+    latest = [p for p in current if p.get("isLatest")]
+    chosen = latest[0] if latest else max(current, key=lambda p: p.get("lastBomImport") or 0)
     how = "flagged as latest" if latest else "with the most recent BOM upload"
     return ResolvedProject(
         chosen,
-        note=f"'{project}' has {len(matches)} versions; using {chosen.get('version')} ({how}). "
+        note=f"'{project}' has {len(matches)} versions; using {chosen.get('version') or 'the one without a version'} ({how}). "
         f"Others: {_versions([p for p in matches if p is not chosen])}.",
         siblings=[p for p in matches if p is not chosen],
     )
@@ -96,8 +116,12 @@ async def resolve_project(
 async def _by_exact_name(client: DTClient, name: str) -> list[dict[str, Any]]:
     projects = await client.get_all("/v1/project", {"name": name, "excludeInactive": False}, max_items=500)
     exact = [p for p in projects if p.get("name") == name]
-    if not exact:  # tolerate case differences ("WebShop" vs "webshop")
+    if not exact:  # Dependency-Track compares names exactly, its search doesn't ("WebShop" vs "webshop")
+        projects = await client.get_all("/v1/project", {"searchText": name, "excludeInactive": False}, max_items=500)
         exact = [p for p in projects if (p.get("name") or "").lower() == name.lower()]
+        names = sorted({p["name"] for p in exact})
+        if len(names) > 1:
+            raise ToolError(f"Several projects are called that, in different upper and lower case: {', '.join(names)}. Say which one.")
     return exact
 
 

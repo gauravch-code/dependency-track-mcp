@@ -13,7 +13,7 @@ import copy
 import json
 import re
 from typing import Any
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, unquote
 
 import httpx
 
@@ -208,6 +208,29 @@ class FakeDependencyTrack:
                 "analysisComments": [{"timestamp": T0 - 3_600_000, "commenter": who, "comment": text} for who, text in comments],
             }
 
+    def add_project(self, name: str, version: str | None, *, components: list[tuple[str, str]] = (), findings: list[int] = (), **extra: Any) -> str:
+        """Add a project with npm components, each of them hit by every vulnerability number in findings."""
+        n = 100 + len(self.projects)
+        uuid = _u(n, "p")
+        tags = [{"name": t.strip().lower()} for t in extra.pop("tags", [])]  # stored in lower case by the real one
+        self.projects[uuid] = {"uuid": uuid, "name": name, "version": version, "classifier": "APPLICATION", "active": True,
+                               "isLatest": False, "tags": tags, "lastBomImport": T0, **extra}
+        for cname, cversion in components:
+            cu = _u(1000 + len(self.components), "c")
+            self.components[cu] = {"uuid": cu, "group": None, "name": cname, "version": cversion, "purl": f"pkg:npm/{cname}@{cversion}",
+                                   "project": uuid, "_latest": None}
+            self.findings += [(cu, _u(v, "v")) for v in findings]
+        return uuid
+
+    def _children(self, project_uuid: str) -> list[dict[str, Any]]:
+        return [p for p in self.projects.values() if p.get("parent") == project_uuid]
+
+    def _search_projects(self, text: str) -> list[dict[str, Any]]:
+        """Like the real server: part of the name, or a whole tag. On 4.x a dot stands for any character."""
+        pattern = re.escape(text.lower()).replace(r"\.", "." if not self.is_v5 else r"\.")
+        return [p for p in self.projects.values()
+                if re.search(pattern, p["name"].lower()) or text in [t["name"] for t in p["tags"]]]
+
     def _project_of(self, comp_uuid: str) -> str:
         return self.components[comp_uuid]["project"]
 
@@ -269,6 +292,9 @@ class FakeDependencyTrack:
 
     def _project_json(self, p: dict[str, Any]) -> dict[str, Any]:
         m = self._metrics(p["uuid"])
+        if p.get("collectionLogic"):  # a collection project only adds up its children
+            parts = [self._metrics(c["uuid"]) for c in self._children(p["uuid"])]
+            m = {k: sum(x[k] for x in parts) for k in m} | {"lastOccurrence": T0}
         return {**p, "metrics": m, "lastInheritedRiskScore": m["inheritedRiskScore"]}
 
     # ---------------------------------------------------------------- transport
@@ -327,15 +353,22 @@ class FakeDependencyTrack:
             if "name" in q:
                 ps = [p for p in ps if p["name"] == q["name"]]
             if q.get("searchText"):
-                ps = [p for p in ps if q["searchText"].lower() in p["name"].lower()]
+                found = [p["uuid"] for p in self._search_projects(q["searchText"])]
+                ps = [p for p in ps if p["uuid"] in found]
             return self._paged([self._project_json(p) for p in ps], q)
         if path == "/api/v1/project/lookup":
             for p in self.projects.values():
                 if p["name"] == q.get("name") and p["version"] == q.get("version"):
                     return _json(self._project_json(p))
             raise _Status(404, "The project could not be found.")
-        if r := m(r"/api/v1/project/tag/([^/]+)", path):
-            ps = [p for p in self.projects.values() if r[1] in [t["name"] for t in p["tags"]]]
+        if r := m(r"/api/v1/project/tag/([^/]+)", request.url.raw_path.decode().split("?")[0]):
+            tag = unquote(r[1]) if self.is_v5 else unquote(r[1]).strip().lower()  # 5.x wants the exact, lower-case tag
+            ps = [p for p in self.projects.values() if tag in [t["name"] for t in p["tags"]]]
+            if q.get("excludeInactive") == "true":
+                ps = [p for p in ps if p["active"]]
+            return self._paged([self._project_json(p) for p in ps], q)
+        if r := m(r"/api/v1/project/([0-9a-f-]{36})/children", path):
+            ps = self._children(r[1])
             if q.get("excludeInactive") == "true":
                 ps = [p for p in ps if p["active"]]
             return self._paged([self._project_json(p) for p in ps], q)
@@ -354,6 +387,8 @@ class FakeDependencyTrack:
             if r[1] not in self.projects:
                 raise _Status(404, "The project could not be found.")
             rows = self._project_findings(r[1], suppressed=q.get("suppressed") == "true")
+            if self.is_v5:  # 100 a page unless asked otherwise; 4.x always sends them all
+                return self._paged(rows, q)
             return _json(rows, headers={"X-Total-Count": str(len(rows))})
         if path == "/api/v1/analysis":
             self._need("VIEW_VULNERABILITY")
@@ -411,7 +446,7 @@ class FakeDependencyTrack:
                 })
             return self._paged(out, q)
         if path == "/api/v1/metrics/portfolio/current":
-            active = [p for p in self.projects.values() if p["active"]]
+            active = [p for p in self.projects.values() if p["active"] and not p.get("collectionLogic")]
             ms = [self._metrics(p["uuid"]) for p in active]
             keys = ["critical", "high", "medium", "low", "unassigned", "vulnerabilities", "suppressed", "findingsTotal",
                     "findingsAudited", "findingsUnaudited", "inheritedRiskScore", "vulnerableComponents", "components",

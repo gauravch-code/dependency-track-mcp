@@ -278,7 +278,7 @@ async def test_compare_versions(call):
     r = await call("dt_compare_versions", project="webshop", from_version="1.9", to_version="2.0")
     assert {f["vuln_id"] for f in r["introduced"]} == {"GHSA-jfh8-c2jp-5v3q", "CVE-2020-36518", "CVE-2022-42889"}
     assert [f["vuln_id"] for f in r["fixed"]] == ["CVE-2022-22965"]
-    assert r["carried_count"] == 4
+    assert r["carried_count"] == 5  # 2.0 holds two copies of lodash, each with CVE-2021-23337
     carry = r["triage_not_carried_over"]
     assert [(f["vuln_id"], f["previous_analysis_state"]) for f in carry] == [("CVE-2020-28500", "NOT_AFFECTED")]
 

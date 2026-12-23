@@ -24,6 +24,20 @@ class NotFound(ToolError):
     """The resource does not exist (HTTP 404). Callers usually turn this into a friendlier message."""
 
 
+class Listing(list):
+    """The items that were read, and how many the server has in total."""
+
+    def __init__(self, items: list[Any], *, total: int):
+        super().__init__(items)
+        self.total = total
+
+    def cut_note(self, what: str) -> str | None:
+        """Says so if not everything was read, so a partial answer never passes for a full one."""
+        if self.total <= len(self):
+            return None
+        return f"Only the first {len(self)} of {self.total} {what} were read, so this answer is incomplete."
+
+
 class DTClient:
     def __init__(self, settings: Settings, transport: httpx.AsyncBaseTransport | None = None):
         self.settings = settings
@@ -124,10 +138,10 @@ class DTClient:
         *,
         max_items: int = 5000,
         needs: str = "VIEW_PORTFOLIO",
-    ) -> list[Any]:
+    ) -> Listing:
         """Follow pageNumber/pageSize paging (X-Total-Count) up to ``max_items``."""
         items: list[Any] = []
-        page = 1
+        page, total = 1, None
         while len(items) < max_items:
             resp = await self._request(
                 "GET", path, params={**(params or {}), "pageNumber": page, "pageSize": PAGE_SIZE}, needs=needs
@@ -140,7 +154,7 @@ class DTClient:
             if not batch or len(batch) < PAGE_SIZE or (total is not None and len(items) >= total):
                 break
             page += 1
-        return items[:max_items]
+        return Listing(items[:max_items], total=max(total or 0, len(items)))
 
     async def version(self) -> str:
         if self._version is None:

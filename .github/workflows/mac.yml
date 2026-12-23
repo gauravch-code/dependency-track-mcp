@@ -1,0 +1,25 @@
+# The same tests as ci.yml, on a Mac. Started by hand, because GitHub often has no free Mac machine
+# and then cancels the job, which marks the commit as failed although no test ran.
+name: Mac tests
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.13"]
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: ${{ matrix.python }}
+      - run: uv sync --locked --extra dev --extra evals
+      - run: uv run pytest -q
+      - run: uv run python -m evals.run --check  # replays the expected answers; calls no model
