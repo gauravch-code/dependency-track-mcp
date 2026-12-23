@@ -3,6 +3,8 @@
 <!-- mcp-name: io.github.gauravch-code/dependency-track-mcp -->
 
 [![dependency-track-mcp on Glama](https://glama.ai/mcp/servers/gauravch-code/dependency-track-mcp/badges/score.svg)](https://glama.ai/mcp/servers/gauravch-code/dependency-track-mcp)
+[![dependency-track-mcp on Serverdex](https://serverdex.io/server/io-github-gauravch-code-dependency-track-mcp/report-badge.svg)](https://serverdex.io/server/io-github-gauravch-code-dependency-track-mcp?utm_source=report-badge)
+[![dependency-track-mcp on MCPRush](https://mcprush.com/badge/gauravch-code-dependency-track-mcp/score.svg)](https://mcprush.com/to/gauravch-code-dependency-track-mcp?ref=badge)
 
 Ask your AI assistant what to fix first in [OWASP Dependency-Track](https://dependencytrack.org), and record triage
 decisions without leaving the chat. Nothing is saved until you approve it.
