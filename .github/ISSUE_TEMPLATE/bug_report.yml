@@ -1,0 +1,44 @@
+name: Bug report
+description: Something doesn't work, or an answer is wrong
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Issues are public. Please leave out API keys, server addresses and real project names.
+        For a security problem, use **Report a vulnerability** in the Security tab instead.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+      description: If an answer was wrong, include the question you asked and what Dependency-Track shows.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: dependency-track-mcp version
+      placeholder: "0.2.0"
+    validations:
+      required: true
+  - type: input
+    id: dt-version
+    attributes:
+      label: Dependency-Track version
+      description: Shown under "About" in the web interface.
+      placeholder: "4.14.8"
+    validations:
+      required: true
+  - type: input
+    id: client
+    attributes:
+      label: App and operating system
+      placeholder: Claude Desktop on Windows 11
+    validations:
+      required: true
+  - type: textarea
+    id: error
+    attributes:
+      label: Error message or tool result
+      description: If there is one. Remove anything private.
+      render: text
